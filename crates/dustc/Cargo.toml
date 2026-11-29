@@ -1,0 +1,9 @@
+[package]
+name = "dustc"
+version = "0.1.0"
+edition = "2024"
+description = "Dust programming language compiler (C11 backend)"
+
+[dependencies]
+colored = "3.0"
+nom = "7.1"
