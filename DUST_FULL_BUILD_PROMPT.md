@@ -3,7 +3,8 @@
 **Document type:** Master engineering prompt  
 **Project:** Dust programming language  
 **Scope:** Design, implement, test, document, package, and prepare a new systems programming language from an empty repository to a credible, usable release  
-**Authority:** This document is the engineering brief. The repository's `SPEC.md`, `DECISIONS.md`, `ARCHITECTURE.md`, `TODO.md`, and tests become the durable, version-controlled implementation authority once created.
+**Revision:** 2.0 — owner-directed independent-language / zero-Rust reset.
+**Authority:** This revision supersedes the prior master prompt, prior Kickstarter, and conflicting repository decisions (including D-S02-1). The repository's `SPEC.md`, `DECISIONS.md`, `ARCHITECTURE.md`, `TODO.md`, and tests become the durable implementation authority only after reconciliation with this mandate. Historical records are evidence, not permission to continue the superseded architecture.
 
 ---
 
@@ -29,6 +30,17 @@ Dust is a new native systems language aimed primarily at constrained and edge de
 
 Dust is **not** an attempt to copy an existing language or an existing project named Dust. Do not clone, adopt, or silently base this implementation on `DustLanguage/Dust`, `kadir014/Dust`, Dust DPL, or another same-named project. They may be used as external reference material only when relevant and explicitly recorded. This is a new language with its own specification, compiler, runtime, CLI, tests, and roadmap.
 
+### 0.1.1 Binding language sovereignty and zero-Rust contract
+
+Dust is a standalone programming language, not Rust with a different syntax, a Rust frontend, a fork, a transpiler to Rust, or a runtime wrapper. Its language rules are defined by Dust's own specification, not by the semantics or implementation conveniences of any host language.
+
+- **Zero Rust from the first active scaffold:** no Rust source, Cargo workspace, rustc, Rust standard library, Rust crates, Rust FFI shims, Rust-generated compiler components, Rust-based code-generation libraries (including Cranelift), or Rust runtime as an active Dust build, test, compiler, runtime, tooling, or distribution dependency. Do not fall back to Rust even if it is installed or the old scaffold builds. Rust can be used only as an external comparison subject in an isolated optional benchmark, never as a prerequisite or linked dependency.
+- **Stage 0:** implement a small, auditable, portable ISO C11 bootstrap compiler (`dustc-bootstrap`). This is a seed implementation, not the language's permanent implementation or semantic model. Use a C11 compiler, linker and Make for the initial host. CMake may be an additional portable build adapter, not a competing source of truth. No external parser generator or language VM is required.
+- **Stage 1 onward:** create real `.dust` sources as soon as the first native subset works. Implement the production frontend, HIR/DIR, passes, backend/driver, libraries and tooling in Dust as language capabilities mature. Any small C ABI/startup/OS shims must be explicitly inventoried, justified and isolated. The C seed remains a reproducible recovery/bootstrap path; do not expand it indefinitely instead of migrating to Dust.
+- Dust has its own grammar, type and ownership/region system, effects, capability model, HIR/DIR, optimization decisions, target layout, module format, ABI and standard library. C11 is a backend lowering format and bootstrap host language, not a source-language dialect. Reusing native assemblers, linkers, platform SDKs and audited C libraries behind narrow interfaces is permitted; adopting another language's semantics or runtime is not.
+- **Self-hosting is mandatory:** a compiler written in Dust must compile itself through successive stages, with reproducible evidence, before the independent production toolchain release gate can pass. A compiler that only compiles user programs, delegates language semantics to C, or uses a hidden foreign compiler core is not sufficient. External native backends are permitted and disclosed; full independence from a C compiler is a separate native-backend goal, not a false claim implied by self-hosting.
+- No autonomous agent may relax these constraints. Only an explicit new owner mandate can supersede them. Missing tools are a genuine blocker, not grounds for selecting Rust or another permanent host implementation.
+
 ## 0.2 Primary engineering priorities
 
 Use this priority order when trade-offs arise:
@@ -41,7 +53,7 @@ Use this priority order when trade-offs arise:
 6. **Modularity and dynamic deployment:** add effects, capabilities, components, and hot-patching only after the stable core and ABI exist.
 7. **Ergonomics and ecosystem:** documentation, formatter, package workflow, editor support, examples, CI, and releases.
 
-The phrase “better than Rust” is not an acceptance criterion. The measurable thesis is that Dust should offer a useful combination of predictable memory, compact native output, embedded portability, and modularity. It may outperform competitors on selected benchmarks; it must not claim universal superiority.
+Outperforming Rust on relevant tiny-device workloads is an explicit research and engineering objective, not a universal guarantee. Optimize for flash, peak live RAM, stack, allocation count, latency/cycles, energy, startup and compile-time cost; measure against equivalent C, Rust `no_std` and, when available, Zig. Preserve safety and functionality in comparisons. Record numeric budget/target hypotheses before running each experiment, and report failures as well as wins. The language must stand on its own even when a benchmark target is missed.
 
 ## 0.3 Absolute rules for execution
 
@@ -77,6 +89,14 @@ Never rely on conversational memory as the sole record of project state. Keep `A
 # 1. Design inputs and interpretation of the research
 
 The design inputs describe a distinctive combination of four main pillars and supporting features. Treat them as design goals and research hypotheses, not as proof that the proposed implementation is already solved.
+
+## 1.0 Source reconciliation and research provenance
+
+Read the repository's `dust-brainstorm.md` as the primary conceptual design input, including its critiques and four-phase implementation plan. Preserve shape-polymorphic codegen, region-inferred memory with controlled escapes, restricted algebraic effects/linear capabilities, and content-addressed Micro-AOT. Treat sketches and numerical promises as hypotheses; this mandate and the reconciled SPEC define the implementable rules.
+
+Read `dust-deep-research.md` as historical research, not an authoritative build recipe: it explicitly assumes an unrelated DustLanguage project and includes .NET/C#/NuGet/Dust.sln instructions. Keep useful generic CI, testing, security, packaging, onboarding and maintenance ideas; reject unrelated-project acquisition, .NET build commands, and the calendar-driven 1.0 promise. Mark its provenance and obsolete assumptions with a clear notice (preserve original material). Update README, ARCHITECTURE, SPEC, DECISIONS, TODO, STATUS, AGENT_STATE, NEXT_SESSION, CHANGELOG and existing design notes to distinguish historical evidence from active instructions. Document each conflicting choice and resolution in `docs/design/independence-reset.md`.
+
+The existing SPEC's `.dust` extension, lexical rules, source spans, primitive types, explicit errors and planned ownership semantics are useful starting points. Similar keywords to other languages are not a dependency; do not import a Rust trait solver, lifetime syntax, `Arc` API or borrow-checker implementation as a shortcut. Dust's region solver owns reference validity and allocation classification; prefer inferred regions, explicit safe escape/promotion only when needed, and provable no-heap paths. Do not silently adopt a foreign semantic model or invent unverified safety guarantees.
 
 ## 1.1 Core pillars
 
@@ -177,18 +197,25 @@ Never fabricate or hard-code a claimed result. A benchmark that cannot be run on
 
 # 2. Recommended implementation strategy and toolchain
 
-## 2.1 Bootstrap architecture
+## 2.1 Bootstrap architecture — fixed decision, not a default
 
-Unless repository inspection reveals a compelling, documented reason to change it, use this pragmatic bootstrap strategy:
+Use the following staged architecture:
 
-- Implement the first Dust compiler (`dustc`) in **stable Rust**, as a host tool. Rust is the compiler implementation language, not Dust's language definition.
-- Use Cargo workspaces and Rust's standard library initially. Add crates only when they materially improve correctness or reduce code.
-- Make the first complete backend emit readable, deterministic **C11** plus a small Dust runtime. Then invoke an installed `clang` or `gcc` toolchain to produce native executables and object files.
-- Keep the backend behind a clean interface so a direct LLVM IR backend or another native backend can be added later without rewriting the front end.
-- Avoid an LLVM binding dependency in the first vertical slice. LLVM/Cranelift can be evaluated after the language and typed IR exist. If an LLVM backend is added, pin and document compatible versions and keep the portable C backend working.
-- The first supported execution target is the host architecture/OS actually available in the workspace (typically Linux x86_64). Add ARM64, Windows, macOS, Cortex-M, RISC-V, ESP32, or Xtensa only when the relevant C compiler, linker, SDK, ABI, and runtime are available and tested.
+| Stage | Implementation | Purpose |
+|---|---|---|
+| B0 / seed | `bootstrap/c11/` portable C11 | Build a real compiler for a small, documented Dust bootstrap subset; CLI, diagnostics, lexer/parser, semantics, HIR/DIR and C emission. |
+| B1 | `.dust` modules compiled by B0 | Establish native library routines and compiler subsystem prototypes; migrate behavior against shared fixtures. |
+| B2 | `compiler/` written in Dust, built by B0 as `dustc-stage1` | Complete a self-hosting-capable compiler for the bootstrap subset. |
+| B3 | `dustc-stage1` builds `dustc-stage2`, which builds `dustc-stage3` | Verify self-rebuild and next-generation semantic equivalence. |
+| B4 | Dust compiler builds and tests production Dust sources and libraries | Normal release/development path; keep B0 as an isolated recovery seed. |
 
-This is a default, not a religion. If Rust is absent and cannot be installed without privileged/system changes, do not fake its availability. Record the blocker and either use an already-installed suitable host language/toolchain or provide the smallest justified setup requirement. Do not make an unreviewed pivot midway through implementation.
+Use C11 with fixed-width types, checked size arithmetic, explicit buffer lengths, explicit ownership and cleanup, allocation failure propagation, checked arena/vector growth and bounded recursion. Use plain data structures and well-defined portable behavior. The bootstrap may allocate on the host; its memory policy must not leak into target programs. Keep process invocation and platform I/O behind narrow host adapters; never construct shell commands from input. Use GCC/Clang or another verified C11 compiler via `CC`, and Make as the canonical initial build entry point. Support out-of-tree build output (`BUILD_DIR`) and separate seed/self-host binaries. Keep bootstrap build rules independent of the installed production compiler. No new Rust, Cargo, .NET or same-name project dependency is allowed.
+
+The first backend emits deterministic, readable C11 plus the minimum Dust runtime and invokes an installed target compiler/linker. Preserve a backend interface for optional QBE (explicitly proposed in the brainstorm), LLVM IR via non-Rust tooling, or direct native generation; evaluate only after verified DIR and portable backend exist. Pin versions, audit dependency closures and test ABI/layout. Dust is not a C transpiler in its semantics: all language checks and optimization decisions occur in Dust-owned stages before lowering. Do not use a C compiler to decide Dust type correctness, ownership or effects.
+
+First target the actual host OS/architecture, then concrete freestanding/embedded and other host targets. Keep the C11 path operational throughout self-hosting. CMake or platform build wrappers may be added with equivalent tests; no privileged install or network fetch as a hidden prerequisite. If C11 tools are missing, record the specific blocker, complete independent design/test-fixture tasks, and do not pivot to Rust.
+
+The first verified native executable is not the end of bootstrapping. As soon as M3 permits, create `.dust` compiler/library code and a migration ledger; at M4 make self-hosting the next major implementation frontier in S19. Early self-hosting can use a conservative, specified compiler subset; advanced language features can be added to the Dust implementation without waiting for every original research pillar.
 
 ## 2.2 Backend and runtime boundary
 
@@ -199,6 +226,8 @@ The first compiler pipeline should be conceptually:
 Keep source spans and stable symbol/type IDs through all front-end stages so diagnostics and debugging remain useful.
 
 Generated C must be deterministic, readable enough to debug, and conservative about C undefined behavior. Use fixed-width integer types from `<stdint.h>`, explicit overflow handling, explicit layout assertions where needed, safe symbol mangling, and target ABI-aware declarations. Do not assume C `long` has the same width on every target.
+
+The runtime must remain Dust-owned and target-specific. Implement portable primitive support in minimal C only when the bootstrap subset cannot express it yet; move ordinary library logic to `.dust` as early as possible. A C startup object or compiler helper is not permission to import a foreign runtime. Record required libc/compiler-rt/libgcc calls, panic, memory and allocation symbols; use link maps and undefined-symbol inspection to verify profile guarantees. Do not disable target integer safety merely to reduce size.
 
 The runtime should be split by profile:
 
@@ -211,73 +240,45 @@ A freestanding program must not accidentally link the host standard library. Dea
 
 ## 2.3 Workspace layout target
 
-Adapt to the actual repository, but aim for a structure comparable to:
+Adapt non-semantic naming to the repository but keep the seed, production compiler, target runtime and tests separate. Do not recreate `crates/` or an active Rust workspace.
 
 ```text
 .
-├── Cargo.toml
-├── rust-toolchain.toml                 # only if pinning is justified
-├── README.md
-├── LICENSE
-├── CONTRIBUTING.md
-├── CODE_OF_CONDUCT.md
-├── CHANGELOG.md
-├── SPEC.md
-├── ARCHITECTURE.md
-├── DECISIONS.md
-├── TODO.md
-├── AGENT_STATE.md
-├── NEXT_SESSION.md
-├── STATUS.md
-├── crates/
-│   ├── dustc/                           # compiler and driver
-│   │   └── src/
-│   │       ├── main.rs
-│   │       ├── cli.rs
-│   │       ├── source.rs
-│   │       ├── diagnostics.rs
-│   │       ├── lexer/
-│   │       ├── parser/
-│   │       ├── ast/
-│   │       ├── resolve/
-│   │       ├── types/
-│   │       ├── ownership/
-│   │       ├── hir/
-│   │       ├── ir/
-│   │       ├── passes/
-│   │       ├── codegen/
-│   │       │   └── c11/
-│   │       └── driver/
-│   ├── dust-runtime/                    # headers and C runtime sources
-│   └── dust-test/                       # optional integration harness
-├── library/
-│   ├── core/
-│   ├── alloc/
-│   ├── std/
-│   └── platform/
+├── Makefile                            # canonical initial build/test entry point
+├── README.md / LICENSE / CONTRIBUTING.md / CHANGELOG.md
+├── SPEC.md / ARCHITECTURE.md / DECISIONS.md / TODO.md
+├── AGENT_STATE.md / NEXT_SESSION.md / STATUS.md
+├── bootstrap/c11/                     # portable seed, explicit bounded scope
+│   ├── include/dust/                  # private seed interfaces
+│   └── src/                           # main.c, cli.c, source.c, diagnostics.c
+│       ├── lexer/ parser/ ast/ resolve/ types/ ownership/
+│       ├── hir/ ir/ passes/ codegen/c11/ driver/
+│       └── host/                      # process / filesystem adapters
+├── compiler/                          # production compiler, .dust sources
+│   ├── frontend/ middle/ backend/ driver/
+├── runtime/                           # small ABI/startup/platform shims
+│   ├── core/ host/ embedded/
+├── library/                           # Dust-owned .dust modules
+│   ├── core/ alloc/ std/ platform/
 ├── tests/
-│   ├── lexer/
-│   ├── parser/
-│   ├── typecheck/
-│   ├── ownership/
-│   ├── compile-pass/
-│   ├── compile-fail/
-│   ├── runtime/
-│   ├── ffi/
-│   ├── fuzz/
-│   └── benchmarks/
-├── examples/
-├── scripts/
-├── docs/
-│   ├── design/
-│   ├── user-guide/
-│   ├── internals/
-│   ├── reference/
-│   └── release/
-└── .github/workflows/
+│   ├── unit/ lexer/ parser/ typecheck/ ownership/
+│   ├── compile-pass/ compile-fail/ runtime/ ffi/ fuzz/
+│   ├── bootstrap/ independence/ benchmarks/
+├── examples/ targets/ scripts/ docs/ .github/workflows/
+└── build/                             # generated outputs, ignored by Git
 ```
 
-Do not create every directory empty on day one. Add directories when their subsystem begins.
+Create directories only when real code or fixtures need them. Do not claim a planned `.dust` compiler exists because an empty directory was created. Keep the initial source/diagnostic CLI behavior where sensible, not the foreign implementation. Recommended initial commands (implement and document them before marking S02 verified):
+
+```sh
+make CC=cc bootstrap
+make CC=cc test
+build/dustc-bootstrap --version
+build/dustc-bootstrap --help
+make check-independence
+```
+
+`make test` must execute tests, not merely print a status. `make check-independence` must inspect the active source/build graph and dependency manifest and reject prohibited dependencies; clean-environment execution in S17/S19 is the stronger proof. `make bootstrap`, `make test`, and `make check-independence` should become stable interfaces. Add `make selfhost`, `make verify-selfhost` and `make test-production` when their real implementations exist. Before a target exists, document it as planned; never use a successful no-op as a gate.
 
 ---
 
@@ -292,13 +293,25 @@ The project must be divided into small, verifiable work packages. The section ID
 Tasks:
 
 1. Inspect current working directory, parent, repository root, `git status`, existing files, and any existing build scripts.
-2. Identify available `rustc`, `cargo`, `clang`, `gcc`, `cmake`, `make`, Python, linker, and target toolchains. Record versions and actual availability.
+2. Identify available C11 `cc`/`clang`/`gcc`, Make, linker, optional CMake, shell/test helpers, and target toolchains. Verify a tiny C11 host compile/run. Record versions and actual availability. Rust and .NET are not prerequisites; do not install or run them for Dust development.
 3. Identify whether the worktree is empty, already a Dust project, or unrelated.
 4. Create the control files from Section 0.4 without destroying existing work.
 5. Build a complete hierarchical TODO with IDs, prerequisites, acceptance criteria, verification commands, and initial status.
 6. Mark unknown hardware/toolchains as unverified rather than assuming them.
 
-**Gate:** the project root is safe, the plan is durable, and the next task is unambiguous.
+**Gate:** the project root is safe, the plan is durable, S00.1 reset requirements are met, and the next task is unambiguous.
+
+### S00.1 Mandatory migration/reset for the existing repository
+
+The supplied baseline has an early Rust CLI/source/diagnostics scaffold, Cargo manifests and tests, but no implemented lexer/parser/native compiler. Inspect actual state rather than assuming this remains true. Preserve tracked history and all user modifications; record baseline Git status, revision, file inventory and old test evidence without executing Cargo. Do not force-reset, clean, push, or delete unknown/untracked work.
+
+1. Inventory Rust source, manifests, lockfiles, CI workflows, documentation, scripts, cached outputs, agent handoff rules and any real Dust source. Record what is tracked, untracked and generated. Do not dump build caches or credentials.
+2. Extract portable behavioral contracts and regression fixtures (CLI, byte spans, line/column, UTF-8, CRLF, diagnostic rendering); do not mechanically translate Rust types into language semantics. Preserve original implementation via Git history, or a clearly excluded local archive if not already recoverable. If removal would destroy uncommitted work, preserve it first or ask only for the specific destructive action.
+3. Add a new owner-directed decision superseding D-S02-1 and any dependent Rust choices. Retain old decision entries as `SUPERSEDED` with a link to the new decision. Update all active docs/CI/scripts and resume instructions; remove obsolete tracked Rust scaffold/manifests from the active tree through a narrow, reviewable migration. Do not leave an alternative Cargo execution path. Historical text and isolated benchmark fixtures may mention Rust; they are not active dependencies.
+4. Reopen all affected S00–S02 tasks and M0/M1 gates; distinguish historical test results from newly verified evidence. The old M1 status is invalid: its gate includes real lexer AND parser tests. Remove inherited VERIFIED labels for unfinished gates and revalidate every dependency. Rebuild the full TODO DAG including S19 and actual commands, not Cargo commands.
+5. Write `docs/design/independence-reset.md` with source reconciliation, preserved behavior, active build closure, baseline evidence, changes and unresolved risks. Mark old S02 design report historical/superseded and provide the replacement report. Only proceed with new feature work after S00/S01 reset requirements and the new S02 C11 scaffold are verified.
+
+**Reset gate:** active implementation is zero-Rust; all live authority files point to the C11 seed and mandatory Dust self-hosting; no stale successful-compile claim, old Cargo resume command, or false milestone survives. A source scan alone is not a clean build; record both separately.
 
 ## Section S01 — Requirements, language identity, and specification freeze
 
@@ -330,15 +343,18 @@ Create a language feature table with these statuses: `implemented`, `partially i
 
 Tasks:
 
-1. Create the Cargo workspace and compiler crate.
+1. Create the C11 seed build (`Makefile`, `bootstrap/c11/include/dust/`, `bootstrap/c11/src/`) and an executable `build/dustc-bootstrap`. Use real compilable source, warning flags appropriate to the host and no mandatory non-C dependency.
 2. Add a compiler binary that supports `--version` and `--help`.
 3. Add source loading with file IDs, line starts, UTF-8 handling, and span offsets.
 4. Add structured diagnostics with severity, code, message, primary span, labels, and notes.
 5. Add stable, human-readable diagnostics with source snippets and line/column numbers.
 6. Add unit-test conventions and a smoke test.
-7. Add formatting/lint commands and minimal CI for the host toolchain.
+7. Add formatting/lint commands and minimal C11-only CI for the host toolchain. Build with strict diagnostics, add sanitizer configuration where supported, and keep all paths configurable.
+8. Port and extend the previous source/diagnostic regression behaviors in a C11 test harness: file IDs, half-open byte spans, 1-based byte columns, UTF-8, CRLF, EOF, out-of-range spans, invalid input and deterministic output. Check allocation failures and cleanup; do not use Rust tests as a build step.
+9. Until the frontend exists, `check`, `build`, and positional-source invocation must exit nonzero with a stable unsupported-stage diagnostic. Source inspection may be a separately named command; arbitrary source, empty files and malformed programs must never be advertised as successfully compiled. Add negative CLI tests (unknown flag, missing file/argument, unsupported backend, no output on failure).
+10. Implement `make check-independence`, active-dependency inventory and CI checks. Run a build/test in an environment without Rust/Cargo accessible when feasible; record exact environment and outcomes. Do not mistake presence of a C11 scaffold for M1 or native compilation.
 
-**Gate:** clean build, help/version commands, and tests pass from a fresh checkout using documented commands.
+**Gate:** clean C11 build, help/version, real source/diagnostic tests, negative CLI tests, independence check and minimal host CI configuration pass using documented commands. This is S02 scaffold verified, NOT M1 until S03 and S04 also pass.
 
 ## Section S03 — Lexer and token model
 
@@ -484,7 +500,7 @@ Implement in small stages:
 
 Never emit C constructs whose behavior depends on undefined behavior. Test signed overflow, shifts, division by zero, narrow/wide conversions, alignment, and target-dependent widths. C code generation must not claim a Dust safety guarantee that the lowering has not preserved.
 
-**Gate:** compile and run real Dust `hello`, arithmetic, function, branch, struct, and enum examples on the available host. Compare actual output and exit codes.
+**Gate:** compile and run real Dust `hello`, arithmetic, function, branch, struct, and enum examples on the available host. Compare actual output and exit codes. Prove emitted artifacts do not require a Rust runtime. Once M3 is verified, begin B1 with actual Dust library/compiler-subset sources and record the S19 migration tasks.
 
 ## Section S09 — Runtime, standard library, C FFI, and embedded profile boundaries
 
@@ -704,9 +720,15 @@ Start with microbenchmarks, then three representative workloads:
 2. Network packet parse/validate/serialize.
 3. Modular driver replacement or component dispatch when that phase exists.
 
-Compare equivalent Dust, C99/C11, and Rust `no_std` or appropriate host versions. Keep optimization flags and functionality equivalent. Record compiler, linker, architecture, board, source revision, and all measured sections/sizes. Never optimize based solely on an isolated benchmark that changes functionality.
+Compare equivalent Dust, C99/C11, Rust `no_std` or appropriate host versions, and optionally Zig. The Rust comparison runs in a separate optional benchmark environment; the default Dust build/test/release graph must run without it. Keep optimization flags and functionality equivalent. Record compiler, linker, architecture, board, source revision, and all measured sections/sizes. Never optimize based solely on an isolated benchmark that changes functionality.
 
-**Gate:** all required host tests pass; benchmark claims are reproducible; outstanding safety limitations are explicit.
+### Embedded budgets and independence verification
+
+Use the brainstorm's Cortex-M4 ring-buffer/region example, generic container instantiated for ten payload types, portable SPI driver across two targets and component update workload as staged experiments. Test a concrete 16–64 KiB SRAM-class target where tools permit; set explicit flash/RAM/stack/heap budgets for each board, rather than promising universal MCU support. Compare actual linked sections, map files, worst observed stack and allocations, cycles, latency and energy when instrumentation exists. Distinguish compile-only, emulator, hardware and untested results. Prove freestanding core has no mandatory allocator, tracing GC, OS services, or host library imports; check link maps/symbols and negative tests. Track shape sharing wins and runtime overhead independently.
+
+Independence checks: inventory active source and transitive tools/libraries, inspect CI/install scripts and binary link metadata, run from a clean source checkout with only documented C/native tools (no Rust/Cargo/.NET on PATH or installed in the isolated image), disable network during build/test where practical, and reproduce seed and production stages separately. An optional competitor benchmark must not be called by the default test or release target. Record tool versions, commands, link evidence and actual pass/fail.
+
+**Gate:** all required host tests pass; benchmark claims are reproducible; outstanding safety limitations are explicit; zero-Rust dependency check and clean build evidence pass for the claimed maturity.
 
 ## Section S18 — Documentation, CI, packaging, release, maintenance, and bootstrap path
 
@@ -750,9 +772,35 @@ Do not declare `1.0.0` merely because a generic 12-week plan says so. Release re
 
 ### Bootstrap and self-hosting
 
-Do not attempt self-hosting before the language is stable enough to express meaningful compiler code, the standard library supports required data structures/I/O, and the compiler can generate reliable native binaries. Keep the first compiler in Rust. Later, port a small independent tool or compiler subsystem to Dust, then consider a self-hosting compiler. Use differential tests and compare generated artifacts. Do not rewrite the compiler just to claim self-hosting.
+S19 is mandatory, not deferred research. Initiate it as soon as M3/M4 dependencies are available, in parallel with independently ready later features only where the task DAG permits. Production release candidates require S19 completion; normal active compiler development must transition to Dust. Preserve the seed as a small audited recovery compiler, not as a shadow permanent implementation. Before packaging an independent production toolchain, demonstrate it using the S19 verification matrix.
 
-**Gate:** a reproducible host release is available and honest; embedded/dynamic features are accurately labeled by target and maturity.
+**Gate:** a reproducible host release is available and honest; embedded/dynamic features are accurately labeled by target and maturity. A pre-self-hosting artifact is explicitly a bootstrap/development alpha only, never the independent production RC.
+
+## Section S19 — Mandatory self-hosting, compiler sovereignty, native-backend path
+
+**Deliverables:** a real Dust-written compiler, bootstrap subset specification, staged build driver, differential/conformance tests, dependency manifest, reproducible self-build report and explicit native-backend roadmap.
+
+### S19.1 — Define the seed subset and migration plan (start after M3)
+
+Specify the subset required to implement the compiler: integers/booleans, structs/enums, tagged variants, arrays/slices, functions/control flow, explicit errors, strings/bytes, deterministic allocation/containers, file I/O and process invocation via audited host boundary. Add only features supported by tests; optional allocation is a host compiler requirement, not mandatory firmware allocation. Track exactly which features the seed must support and which production-only features are outside seed scope. Add real `.dust` fixtures and small compiler/library utilities; do not wait for M8. After M4, prioritize the self-hosting frontier, with later pillars implemented in the Dust compiler as soon as it becomes the canonical implementation.
+
+### S19.2 — Implement and migrate subsystems in Dust
+
+Implement source manager and diagnostics, lexer, parser/AST, resolver/type checker, ownership/regions, HIR/DIR, verifier, lowering/optimization, C11 backend and driver as real Dust code. Develop in small units, compile each with the seed and test behavior with shared fixtures. Port host library support using Dust where possible. Use the same semantic spec; do not copy foreign semantics to speed the port. No C compiler frontend, hidden foreign semantic engine, source-to-Rust translation, or embedded copy of the seed pretending to be self-hosted. The production compiler may call only inventoried external platform/native tool interfaces, not delegate core compilation to the C seed. Test negative cases as well as successful builds.
+
+### S19.3 — Stage build and verify
+
+- B0: build `dustc-bootstrap` from C11 seed source using only documented native tools.
+- B2 (after B1 utilities): use B0 to compile the same versioned `.dust` compiler sources into `dustc-stage1` (the first full Dust-written compiler). Use that executable to compile the same sources into `dustc-stage2`; use stage2 to compile them again into `dustc-stage3`.
+- Compare stage2/stage3 deterministic DIR/generated C, and normalized artifacts or bit-identical binaries where the native toolchain supports reproducible output. Normalize only documented nonsemantic metadata such as build paths/timestamps; investigate semantic or code differences, never paper over them. Require stage2 and stage3 to pass the same compile-pass/fail, diagnostics, ABI, runtime, IR and end-to-end suites. Differentially compare seed and production compiler on the seed subset; production-only features need production tests.
+- Run the production build/test path with the seed executable unavailable, and with Rust/Cargo/.NET unavailable. Record command lines, source revision, target, tool versions, hashes, outputs and any non-reproducibility. `make selfhost`, `make verify-selfhost`, and `make test-production` must perform the corresponding real work. Keep a clean from-source seed route for recovery and future auditing.
+- Stage self-rebuild is not by itself a proof of semantic correctness or freedom from all compiler trust risks; document trusted native tools and limitations.
+
+### S19.4 — Production ownership and future direct native backends
+
+Make `compiler/*.dust` (including subdirectories) authoritative and the Dust-written `dustc`/`dust` the normal development/release toolchain. Keep a small, documented seed for bootstrapping only; new language features should not require duplicating full production implementation in C. Document how seed compatibility is maintained, including versioned bootstrap subset/snapshots when needed. Inventory every non-Dust source/linked library with purpose and profile; narrow platform ABI shims are allowed. Verify normal runtime/library paths contain no Rust. Optional future QBE/LLVM/native backends consume verified DIR and obey identical language semantics. Track direct object/machine code generation (initially one validated architecture, relocations/ABI/debug info) as a separate milestone; only claim independence from external C compilers for the targets where this is actually verified. Continue to permit standard assemblers, linkers and SDKs as explicit native toolchain dependencies.
+
+**Gate:** the entire self-hosting compiler core is written in Dust; B0→stage1→stage2→stage3 passes; fixed-point/differential evidence and production tests pass in a clean Rust-free environment; normal builds do not invoke the seed; all remaining external dependencies and limitations are documented. No independent production RC before this gate.
 
 ---
 
@@ -764,14 +812,14 @@ Use these milestones. Completion requires the gates, not a calendar estimate.
 
 - Safe repository chosen.
 - Toolchain inventory recorded.
-- Control files created.
-- Specification outline and task DAG saved.
+- Control files created and reconciled; old Rust decision superseded and active Cargo scaffold retired safely.
+- Specification outline and task DAG saved, including S19 and the reset evidence.
 
 ## M1 — Compiler skeleton
 
-- `dustc --version` and `--help` work.
-- Source loader and diagnostics work.
-- Lexer and parser tests pass.
+- C11 `dustc-bootstrap --version` and `--help` work.
+- Source loader, diagnostics, honest unsupported-stage CLI and zero-Rust scaffold checks pass.
+- Real lexer and parser tests pass (S03 and S04); S02 alone is insufficient.
 
 ## M2 — Typed core
 
@@ -784,13 +832,13 @@ Use these milestones. Completion requires the gates, not a calendar estimate.
 - Dust source emits C11.
 - C compiler builds the generated output.
 - Executable runs with expected output and exit code.
-- End-to-end regression tests exist.
+- End-to-end regression tests exist; B1 Dust source work begins and S19 is scheduled.
 
-## M4 — Useful language alpha
+## M4 — Useful language alpha (bootstrap, not production)
 
 - Functions, primitive types, structs/enums, control flow, core library, basic errors, and C FFI work as specified.
 - CLI can create/check/build/run/test.
-- Documentation examples compile.
+- Documentation examples compile; S19 bootstrap subset and migration ledger are active.
 
 ## M5 — Safer embedded foundation
 
@@ -817,9 +865,17 @@ Use these milestones. Completion requires the gates, not a calendar estimate.
 - Host-side package/loader prototype passes hostile-input tests.
 - Native patching remains disabled for unsupported isolation targets.
 
-## M9 — Toolchain release candidate
+## MH — Mandatory self-hosting / independent production compiler
+
+- S19 gate passes in full, including stage1→stage2→stage3 and actual production tests without the seed executable.
+- Real Dust source implements the compiler core; no active Rust dependency at any stage.
+- Clean native-tool-only build, dependency inventory and reproducibility/differential evidence are recorded.
+- MH begins after M3/M4 prerequisites, not after M8 by default. Advanced features can be completed in the self-hosted compiler. MH is a hard prerequisite of M9.
+
+## M9 — Independent toolchain release candidate
 
 - Formatter, tests, CI, docs, installable host package, support matrix, benchmark report, and known limitations are present.
+- MH/S19 verified; zero-Rust clean build and self-hosting evidence included in release artifacts.
 - No unresolved critical correctness issue is hidden.
 
 The project may stop at any milestone if the environment or remaining effort runs out. The agent must leave the repository in a buildable state and record the exact unfinished frontier.
@@ -859,7 +915,7 @@ Keep each work package small enough to implement and verify without rereading un
 
 # 6. Context-window management and durable handoff
 
-The supplied local inference configuration has a context setting of 12,288 tokens and an output cap of 6,144 tokens. Treat the context as a scarce shared budget: conversation history, tool calls, source files, terminal output, and generated text all consume it. Do not assume the full master prompt can be loaded alongside the repository and still leave enough room to reason and implement.
+The prior local inference configuration used 12,288 context tokens and a 6,144-token output cap; use the actual available limits if different. Treat the context as a scarce shared budget: conversation history, tool calls, source files, terminal output, and generated text all consume it. Do not assume the full master prompt can be loaded alongside the repository and still leave enough room to reason and implement.
 
 - Never reread this entire file in one operation.
 - Use the section IDs and heading boundaries. Locate a section by searching its heading, then read only that section and its immediate dependencies.
@@ -895,9 +951,9 @@ Do not end with “everything is done” unless the relevant release gate has be
 
 A successful execution is not necessarily a complete research-grade language in one session. It is the maximum amount of **real, tested, coherent progress** possible while preserving a reliable path to completion.
 
-The minimum meaningful result is a documented Dust subset with a working compiler that lexes, parses, type-checks, emits native code, builds, and runs examples; a useful test suite; a precise list of what is and is not implemented; and a durable task ledger that another model or engineer can resume.
+For the full language build (not the initial scaffold session), the minimum meaningful result is a documented Dust subset with a working compiler that lexes, parses, type-checks, emits native code, builds, and runs examples; a useful test suite; a precise list of what is and is not implemented; and a durable task ledger that another model or engineer can resume.
 
-The aspirational end state is a complete, documented, cross-target systems language with a sound ownership/region model, generic shape-sharing, deterministic comptime, effect/capability modularity, practical C FFI, an embedded runtime, optional concurrency, secure component packaging, typed hot-patching on supported hardware, strong tooling, benchmarks, CI, and a reproducible release process.
+The required production end state is a self-hosting, zero-Rust, complete, documented, cross-target systems language with a sound ownership/region model, generic shape-sharing, deterministic comptime, effect/capability modularity, practical C FFI, an embedded runtime, optional concurrency, secure component packaging, typed hot-patching on supported hardware, strong tooling, benchmarks, CI, and a reproducible release process.
 
-**Begin with S00. Inspect the real workspace, create the task plan and persistent state files, then execute the first ready task. Do not stop after writing the plan.**
+**Begin with S00 and its mandatory independence reset. Do not resume the old Rust lexer task. Reconcile live authority files, build and test the new C11 scaffold, then continue through real lexer/parser and native vertical slice as the session permits. Do not stop after writing a plan or claim M1 before its complete gate.**
 
