@@ -2722,11 +2722,13 @@ static bool check_stmt(FnCheck *fc, const DustStmt *stmt,
         }
         then_block = dust_hir_block_new(stmt->as.if_stmt.then_block->span);
         if (then_block == NULL) {
+            fncheck_free_snapshot(&pre_if);
             dust_hir_expr_free(condition);
             checker_oom(c, stmt->span);
             return false;
         }
         if (!fncheck_push_scope(fc)) {
+            fncheck_free_snapshot(&pre_if);
             dust_hir_expr_free(condition);
             dust_hir_block_free(then_block);
             return false;
@@ -2738,6 +2740,7 @@ static bool check_stmt(FnCheck *fc, const DustStmt *stmt,
                                    &then_returns)) {
                 fncheck_pop_scope(fc);
                 fc->emit_block = prev_emit;
+                fncheck_free_snapshot(&pre_if);
                 dust_hir_expr_free(condition);
                 dust_hir_block_free(then_block);
                 return false;
@@ -2792,6 +2795,9 @@ static bool check_stmt(FnCheck *fc, const DustStmt *stmt,
         DustHirBlock *body;
         bool body_returns = false;
         MoveSnapshot pre_loop = fncheck_snapshot_moves(fc);
+        MoveSnapshot prev_pre_loop = fc->pre_loop;
+        MoveSnapshot prev_break_state = fc->break_state;
+        bool prev_have_break_state = fc->have_break_state;
         if (is_while) {
             condition = check_expr(c, fc, stmt->as.while_stmt.condition,
                                    dust_sem_type_make(DUST_STYPE_BOOL));
@@ -2818,6 +2824,7 @@ static bool check_stmt(FnCheck *fc, const DustStmt *stmt,
             return false;
         }
         fc->pre_loop = fncheck_snapshot_moves(fc);
+        fc->break_state = (MoveSnapshot){ NULL, NULL, NULL, 0 };
         fc->have_break_state = false;
         body = dust_hir_block_new(
             is_while ? stmt->as.while_stmt.body->span
@@ -2829,6 +2836,9 @@ static bool check_stmt(FnCheck *fc, const DustStmt *stmt,
             fncheck_free_snapshot(&fc->pre_loop);
             if (fc->have_break_state) fncheck_free_snapshot(&fc->break_state);
             fncheck_free_snapshot(&pre_loop);
+            fc->pre_loop = prev_pre_loop;
+            fc->break_state = prev_break_state;
+            fc->have_break_state = prev_have_break_state;
             dust_hir_expr_free(condition);
             checker_oom(c, stmt->span);
             return false;
@@ -2847,6 +2857,9 @@ static bool check_stmt(FnCheck *fc, const DustStmt *stmt,
                 fncheck_free_snapshot(&fc->pre_loop);
                 if (fc->have_break_state) fncheck_free_snapshot(&fc->break_state);
                 fncheck_free_snapshot(&pre_loop);
+                fc->pre_loop = prev_pre_loop;
+                fc->break_state = prev_break_state;
+                fc->have_break_state = prev_have_break_state;
                 dust_hir_expr_free(condition);
                 dust_hir_block_free(body);
                 return false;
@@ -2869,6 +2882,10 @@ static bool check_stmt(FnCheck *fc, const DustStmt *stmt,
             fncheck_free_snapshot(&fc->break_state);
             fc->have_break_state = false;
         }
+        fncheck_free_snapshot(&fc->pre_loop);
+        fc->pre_loop = prev_pre_loop;
+        fc->break_state = prev_break_state;
+        fc->have_break_state = prev_have_break_state;
         if (is_while) {
             hir = dust_hir_stmt_new(DUST_HIR_STMT_WHILE, stmt->span);
             if (hir != NULL) {
@@ -3858,6 +3875,8 @@ static bool check_function_item(Checker *c, size_t item_index) {
     fc.emit_block = &top;
     if (!check_block_items(&fc, item->as.fn.body, &top, &returns)) {
         fncheck_pop_scope(&fc);
+        fncheck_free_snapshot(&fc.pre_loop);
+        if (fc.have_break_state) fncheck_free_snapshot(&fc.break_state);
         free(fc.scopes);
         free(fc.borrows);
         free(fc.loop_scopes);
