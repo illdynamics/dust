@@ -1,0 +1,51 @@
+module statebuf;
+
+// S19-T03c5c prerequisite — state-buffer result-threading convention.
+//
+// The bootstrap subset has no tuples or out-params, and `Buf` was append-only
+// until the random-write `buf_set` builtin landed (S19-T03c5c0). This program
+// proves the mechanism the Dust-written checker needs: recursive compiler
+// functions can return multiple results (cursor, type, value-id) by writing
+// them into fixed call-frame slots of a `Buf` and returning that `Buf` to the
+// caller. Each function consumes the frame with `own Buf` and returns the
+// updated frame, so no aliasing or escape is introduced.
+//
+// This is a mechanism proof, not the checker itself. The bounded namespace/type
+// gate and DIR-record emitter (S19-T03c5c) will be built on top of it.
+
+fn put_u32(b: own Buf, off: u32, v: u32) -> Buf {
+    b = buf_set(b, off as usize, (v & 255) as u8);
+    b = buf_set(b, (off + 1) as usize, ((v >> 8) & 255) as u8);
+    b = buf_set(b, (off + 2) as usize, ((v >> 16) & 255) as u8);
+    b = buf_set(b, (off + 3) as usize, ((v >> 24) & 255) as u8);
+    return b;
+}
+
+fn get_u32(b: Buf, off: u32) -> u32 {
+    let b0: u32 = buf_get(b, off as usize) as u32;
+    let b1: u32 = buf_get(b, (off + 1) as usize) as u32;
+    let b2: u32 = buf_get(b, (off + 2) as usize) as u32;
+    let b3: u32 = buf_get(b, (off + 3) as usize) as u32;
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+// Model the checker call frame: slot 0 = cursor, slot 4 = type, slot 8 = value.
+fn check_expr(b: own Buf, cursor: u32, ty: u32, val: u32) -> Buf {
+    b = put_u32(b, 0, cursor + 1);
+    b = put_u32(b, 4, ty);
+    b = put_u32(b, 8, val);
+    return b;
+}
+
+fn main() -> i32 {
+    var b: Buf = buf_new();
+    b = check_expr(b, 10, 3, 7);
+    print_u32(get_u32(b, 0));
+    print_str("\n");
+    print_u32(get_u32(b, 4));
+    print_str("\n");
+    print_u32(get_u32(b, 8));
+    print_str("\n");
+    buf_free(b);
+    return 0;
+}
