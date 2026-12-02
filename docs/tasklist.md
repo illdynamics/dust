@@ -1,11 +1,13 @@
 # Dust — Next Exact Tasks (ready queue)
 
-Derived from `TODO.md` (source of truth) on 2026-12-02, after the bounded
-**S19-T03c5c** slice landed (B1 83 -> 95): Dust-written `checker_stored.dust`
-name/type gate + `dir_stored.dust` DIR-record emitter.
+Derived from `TODO.md` (source of truth) on 2026-12-02, after the extended
+**S19-T03c5c** checker slice landed (B1 95 -> 99): `checker_stored.dust` now
+type-checks more scalar types plus `if`/`else`, `while`, comparisons, logical
+operators, string literals, and scoped shadowing. The Dust-written DIR emitter
+still covers only the bounded scalar slice.
 
 Milestone context: M0/M1/M3 verified; M2/M4 partial; M5 verified (bootstrap
-subset); S19 IN PROGRESS (Dust utilities + parser + bounded checker + bounded
+subset); S19 IN PROGRESS (Dust utilities + parser + extended checker + bounded
 DIR emitter); MH/M9 not achieved.
 
 Legend: [ ] TODO · [~] IN_PROGRESS · [!] BLOCKED · [x] DONE · [V] VERIFIED
@@ -14,24 +16,24 @@ Legend: [ ] TODO · [~] IN_PROGRESS · [!] BLOCKED · [x] DONE · [V] VERIFIED
 
 ## A. Completed this session (VERIFIED)
 
-- [V] **S19-T03c5c (bounded slice)** — Dust-written namespace/type gate +
-  DIR-record emitter.
-  - `compiler/checker_stored.dust` resolves locals, rejects type errors with
-    stable E3002/E3004/E3005/E3006/E3007/E3012 codes + byte offsets, exits 0
-    silently on success.
-  - `compiler/dir_stored.dust` emits DIR records byte-identical to the C seed
-    for shared fixtures (`dir_input.dust`, `return 42`, two-let).
-- Evidence: `make CC=cc test` 18/18; **B1 83 -> 95**; `check-independence` PASS.
+- [V] **S19-T03c5c checker slice extended** — `compiler/checker_stored.dust`
+  now covers `u32`/`i64`/`u64`/`str`, `if`/`else`, `while`, `==`/`!=`/`<`/`<=`/
+  `>`/`>=`, `&&`/`||`, unary `!`/`-`, string literals, and lexical block
+  scoping with shadowing.
+  - It still checks only a single `main` function and does not implement
+    ownership/move/region semantics, aggregates, slices, calls, or non-`main`
+    functions.
+- Evidence: `make CC=cc test` 18/18; **B1 95 -> 99**; `check-independence` PASS.
 
 ## B. Critical path — S19-T03c5c (full scalar/control-flow parity)
 
 ### S19-T03c5c — Dust-written bounded checker/backend (full acceptance)
 - Depends on: S19-T03c5b [V], S19-T03c5c1 [V]
-- Status: [~] bounded scalar slice landed; remaining TODO:
-  - `checker_stored.dust`: `if`/`while`/`match`, `u32`/`i64`/`u64`/`str`,
-    non-`main` functions, call targets.
+- Status: [~] checker extended; remaining TODO:
+  - `checker_stored.dust`: `match`, non-`main` functions, call targets, and
+    aggregate/slice types.
   - `dir_stored.dust`: binary/bool/str DIR records, control-flow blocks,
-    aggregates.
+    aggregates, and non-`main` functions.
   - Diff all against the C seed for shared fixtures.
 
 ### S19-T04/T05/T06 + MH — stage1/2/3, seed-independent path, production gate
@@ -66,6 +68,7 @@ Legend: [ ] TODO · [~] IN_PROGRESS · [!] BLOCKED · [x] DONE · [V] VERIFIED
 
 ## Immediate sequence recommendation
 
-1. Extend `checker_stored.dust` + `dir_stored.dust` from the bounded scalar
-   slice to full scalar/control-flow parity; diff DIR vs C for shared fixtures.
-2. Do not claim B2/MH or M9 until S19-T04/T05/T06 gates pass.
+1. Extend `dir_stored.dust` from the bounded scalar slice to binary/bool/str
+   DIR records and control-flow blocks, then diff DIR vs C for shared fixtures.
+2. Extend `checker_stored.dust` to `match`, non-`main` functions, and calls.
+3. Do not claim B2/MH or M9 until S19-T04/T05/T06 gates pass.

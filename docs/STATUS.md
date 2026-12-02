@@ -1,7 +1,7 @@
 # Dust Status Matrix
 
 Legend: **implemented** (code + passing tests), **partial**, **designed**,
-**experimental**, **deferred**, **unsupported**. Release: **v0.1.2-alpha**. Last
+**experimental**, **deferred**, **unsupported**. Release: **v0.1.3-alpha**. Last
 verified: 2026-12-02.
 
 Milestones: **M0 verified**, **M1 verified**, **M2 partial**, **M3 verified for
@@ -56,7 +56,7 @@ registry/budgets remain deferred). MH/M9 not achieved.
 | Benchmarks/performance claims | unsupported | **NOT MEASURED** |
 | Host CI workflow | partial | file added; hosted CI **NOT RUN** |
 | Sanitizers | blocked on host | GCC cannot link ASan/UBSan runtime here |
-| Dust-written compiler (B2) | partial (parser + bounded checker + bounded DIR emitter) | `line_index.dust` + `source_scan.dust` + `token_scan.dust` + `lex_stored.dust` + `ast_stored.dust` + `parser_stored.dust` + `lexer_common.dust` build with B0 and pass fixtures (VERIFIED). `compiler/checker_stored.dust` (name/type gate) and `compiler/dir_stored.dust` (DIR-record emitter) land the bounded scalar slice of S19-T03c5c; DIR dump byte-identical to C `dir` for shared fixtures; stable E3002/E3004/E3005/E3006/E3007/E3012 diagnostics (B1 95). Control-flow/aggregate/bool/str parity still TODO |
+| Dust-written compiler (B2) | partial (parser + extended checker + bounded DIR emitter) | `line_index.dust` + `source_scan.dust` + `token_scan.dust` + `lex_stored.dust` + `ast_stored.dust` + `parser_stored.dust` + `lexer_common.dust` build with B0 and pass fixtures (VERIFIED). `compiler/checker_stored.dust` now type-checks `u32`/`i64`/`u64`/`str`, `if`/`else`, `while`, comparison/logical operators, string literals, and scoped shadowing (B1 99); `compiler/dir_stored.dust` remains a bounded scalar DIR emitter whose dump is byte-identical to C `dir` for shared fixtures. Full control-flow/aggregate/bool/str DIR parity and non-`main` functions still TODO |
 | Self-hosting stages/MH | unsupported | no stage1/2/3 |
 | Freestanding boundary audit | implemented | `make check-freestanding` (host x86_64) and `make check-cross-freestanding` (aarch64) audit CORE undefined symbols restricted to `dust_rt_*`; runtime group 5/5 PASS (S09-T05 + std + cross) |
 | Memory-safety proof | unsupported | no formal proof/full checker |

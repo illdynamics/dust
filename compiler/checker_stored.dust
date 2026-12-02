@@ -1,33 +1,41 @@
 module checker_stored;
 
-// S19-T03c5c (bounded slice) — Dust-written namespace/type gate.
+// S19-T03c5c (bounded slice, extended) — Dust-written namespace/type gate.
 //
-// Reads a source file through fs_read, lexes a bounded scalar subset with the
-// shared lexer_common primitives, and runs a recursive-descent name/type gate
-// over:
+// Reads a source file through fs_read, lexes a bounded scalar/control-flow
+// subset with the shared lexer_common primitives, and runs a recursive-descent
+// name/type gate over:
 //
-//   fn main() -> i32 { <stmt>* }
-//   stmt := let/var x: i32 = <expr>; | return <expr>;
-//   expr := i32 literals, true/false, identifiers, + - * / %, grouping
+//   fn main() -> <scalar> { <stmt>* }
+//   scalar := i32 | u32 | i64 | u64 | bool | str
+//   stmt := let/var x: scalar = <expr>; | return <expr>;
+//        | if <expr> { <stmt>* } [ else { <stmt>* } | else if ... ]
+//        | while <expr> { <stmt>* }
+//   expr := literals, identifiers, grouping, unary !, unary -, + - * / %,
+//        == != < <= > >=, && ||
 //
 // On success it prints nothing (matching the C seed's `check`) and exits 0.
 // On a semantic error it prints `error=`, `code=E....`, and `offset=` in the
 // same stable-code contract as the other Dust compiler passes, then exits 5.
 //
-// Bounded limitation (honest): only `i32` and `bool` are type-checked here;
-// `u32`/`i64`/`u64`/`str`/slices/aggregates/control-flow are outside this
-// slice and are rejected as unknown-type if used in a binding or return type.
+// Bounded limitation (honest): only a single `main` function is checked.
+// Ownership/move/borrow/region/escape semantics, aggregates, slices, calls,
+// and non-`main` functions are outside this slice.
 
 import lexer_common;
 
 const T_EOF: u32 = 0;
 const T_IDENT: u32 = 1;
 const T_INT: u32 = 2;
+const T_STRING: u32 = 4;
+const T_ELSE: u32 = 13;
 const T_FALSE: u32 = 17;
 const T_TRUE: u32 = 33;
 const T_FN: u32 = 18;
+const T_IF: u32 = 20;
 const T_LET: u32 = 24;
 const T_VAR: u32 = 37;
+const T_WHILE: u32 = 38;
 const T_RETURN: u32 = 30;
 const T_LPAREN: u32 = 39;
 const T_RPAREN: u32 = 40;
@@ -41,10 +49,23 @@ const T_MINUS: u32 = 59;
 const T_STAR: u32 = 60;
 const T_SLASH: u32 = 61;
 const T_PERCENT: u32 = 62;
+const T_BANG: u32 = 66;
 const T_EQ: u32 = 68;
+const T_EQEQ: u32 = 69;
+const T_NE: u32 = 70;
+const T_LT: u32 = 71;
+const T_LE: u32 = 72;
+const T_GT: u32 = 73;
+const T_GE: u32 = 74;
+const T_ANDAND: u32 = 77;
+const T_OROR: u32 = 78;
 
 const TYPE_I32: u32 = 1;
+const TYPE_U32: u32 = 2;
 const TYPE_BOOL: u32 = 3;
+const TYPE_I64: u32 = 4;
+const TYPE_U64: u32 = 5;
+const TYPE_STR: u32 = 6;
 const TYPE_UNKNOWN: u32 = 255;
 
 // State-buffer slots (little-endian u32, see statebuf.dust).
@@ -54,7 +75,9 @@ const R2: u32 = 8;      // integer literal value (for the DIR emitter)
 const COUNT: u32 = 12;  // local symbol count
 const ERR: u32 = 16;    // non-zero when a diagnostic has been printed
 const RTYPE: u32 = 20;  // enclosing function return type
-const SYMBASE: u32 = 24; // local records: name_start, name_end, type (12 bytes)
+const R3: u32 = 24;     // literal flag (1 = the expression is a lone int literal)
+const SCOPE_BASE: u32 = 28; // symbol count at the start of the current block
+const SYMBASE: u32 = 32;    // local records: name_start, name_end, type (12 bytes)
 
 fn put_u32(b: own Buf, off: u32, v: u32) -> Buf {
     var out: Buf = b;
@@ -109,6 +132,27 @@ fn name_is_i32(src: Buf, s: u32, e: u32) -> bool {
         buf_get(src, (s + 2) as usize) == 50;
 }
 
+fn name_is_u32(src: Buf, s: u32, e: u32) -> bool {
+    return e - s == 3 &&
+        buf_get(src, s as usize) == 117 &&
+        buf_get(src, (s + 1) as usize) == 51 &&
+        buf_get(src, (s + 2) as usize) == 50;
+}
+
+fn name_is_i64(src: Buf, s: u32, e: u32) -> bool {
+    return e - s == 3 &&
+        buf_get(src, s as usize) == 105 &&
+        buf_get(src, (s + 1) as usize) == 54 &&
+        buf_get(src, (s + 2) as usize) == 52;
+}
+
+fn name_is_u64(src: Buf, s: u32, e: u32) -> bool {
+    return e - s == 3 &&
+        buf_get(src, s as usize) == 117 &&
+        buf_get(src, (s + 1) as usize) == 54 &&
+        buf_get(src, (s + 2) as usize) == 52;
+}
+
 fn name_is_bool(src: Buf, s: u32, e: u32) -> bool {
     return e - s == 4 &&
         buf_get(src, s as usize) == 98 &&
@@ -117,21 +161,45 @@ fn name_is_bool(src: Buf, s: u32, e: u32) -> bool {
         buf_get(src, (s + 3) as usize) == 108;
 }
 
+fn name_is_str(src: Buf, s: u32, e: u32) -> bool {
+    return e - s == 3 &&
+        buf_get(src, s as usize) == 115 &&
+        buf_get(src, (s + 1) as usize) == 116 &&
+        buf_get(src, (s + 2) as usize) == 114;
+}
+
 fn type_of_name(src: Buf, s: u32, e: u32) -> u32 {
     if name_is_i32(src, s, e) {
         return TYPE_I32;
     }
+    if name_is_u32(src, s, e) {
+        return TYPE_U32;
+    }
+    if name_is_i64(src, s, e) {
+        return TYPE_I64;
+    }
+    if name_is_u64(src, s, e) {
+        return TYPE_U64;
+    }
     if name_is_bool(src, s, e) {
         return TYPE_BOOL;
     }
+    if name_is_str(src, s, e) {
+        return TYPE_STR;
+    }
     return TYPE_UNKNOWN;
+}
+
+fn is_numeric(ty: u32) -> bool {
+    return ty == TYPE_I32 || ty == TYPE_U32 || ty == TYPE_I64 || ty == TYPE_U64;
 }
 
 // --- symbol table (locals) --------------------------------------------------
 fn st_lookup(st: Buf, src: Buf, s: u32, e: u32) -> u32 {
     let n: u32 = get_u32(st, COUNT);
-    var i: u32 = 0;
-    while i < n {
+    var i: u32 = n;
+    while i > 0 {
+        i -= 1;
         let base: u32 = SYMBASE + i * 12;
         let ns: u32 = get_u32(st, base);
         let ne: u32 = get_u32(st, base + 4);
@@ -139,13 +207,23 @@ fn st_lookup(st: Buf, src: Buf, s: u32, e: u32) -> u32 {
         if bytes_eq(src, ns, ne, s, e) {
             return ty;
         }
-        i += 1;
     }
     return TYPE_UNKNOWN;
 }
 
-fn st_has(st: Buf, src: Buf, s: u32, e: u32) -> bool {
-    return st_lookup(st, src, s, e) != TYPE_UNKNOWN;
+fn st_has_since(st: Buf, src: Buf, s: u32, e: u32, from: u32) -> bool {
+    let n: u32 = get_u32(st, COUNT);
+    var i: u32 = n;
+    while i > from {
+        i -= 1;
+        let base: u32 = SYMBASE + i * 12;
+        let ns: u32 = get_u32(st, base);
+        let ne: u32 = get_u32(st, base + 4);
+        if bytes_eq(src, ns, ne, s, e) {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn st_add(st: own Buf, s: u32, e: u32, ty: u32) -> Buf {
@@ -184,12 +262,21 @@ fn parse_primary(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
         var out: Buf = st;
         out = put_u32(out, R2, v);
         out = put_u32(out, R1, TYPE_I32);
+        out = put_u32(out, R3, 1);
         out = put_u32(out, R0, pos + 1);
         return out;
     }
     if k == T_TRUE || k == T_FALSE {
         var out: Buf = st;
         out = put_u32(out, R1, TYPE_BOOL);
+        out = put_u32(out, R3, 0);
+        out = put_u32(out, R0, pos + 1);
+        return out;
+    }
+    if k == T_STRING {
+        var out: Buf = st;
+        out = put_u32(out, R1, TYPE_STR);
+        out = put_u32(out, R3, 0);
         out = put_u32(out, R0, pos + 1);
         return out;
     }
@@ -202,11 +289,12 @@ fn parse_primary(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
         }
         var out: Buf = st;
         out = put_u32(out, R1, ty);
+        out = put_u32(out, R3, 0);
         out = put_u32(out, R0, pos + 1);
         return out;
     }
     if k == T_LPAREN {
-        var out: Buf = parse_add(st, t, src, pos + 1);
+        var out: Buf = parse_expr(st, t, src, pos + 1);
         if get_u32(out, ERR) != 0 {
             return out;
         }
@@ -220,27 +308,60 @@ fn parse_primary(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
     return ck_err(st, "err_unexpected_expr", "E2002", tstart(t, pos));
 }
 
+fn parse_unary(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    let k: u32 = kind(t, pos);
+    if k == T_BANG {
+        var out: Buf = parse_unary(st, t, src, pos + 1);
+        if get_u32(out, ERR) != 0 {
+            return out;
+        }
+        let ty: u32 = get_u32(out, R1);
+        if ty != TYPE_BOOL {
+            return ck_err(out, "err_bad_operator", "E3007", tstart(t, pos));
+        }
+        out = put_u32(out, R1, TYPE_BOOL);
+        out = put_u32(out, R3, 0);
+        return out;
+    }
+    if k == T_MINUS {
+        var out: Buf = parse_unary(st, t, src, pos + 1);
+        if get_u32(out, ERR) != 0 {
+            return out;
+        }
+        let ty: u32 = get_u32(out, R1);
+        if !is_numeric(ty) {
+            return ck_err(out, "err_bad_operator", "E3007", tstart(t, pos));
+        }
+        out = put_u32(out, R3, 0);
+        return out;
+    }
+    return parse_primary(st, t, src, pos);
+}
+
 fn parse_mul(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
     if get_u32(st, ERR) != 0 {
         return st;
     }
-    var out: Buf = parse_primary(st, t, src, pos);
+    var out: Buf = parse_unary(st, t, src, pos);
     var lty: u32 = get_u32(out, R1);
     var next: u32 = get_u32(out, R0);
     var done: bool = false;
     while !done {
         let k: u32 = kind(t, next);
         if k == T_STAR || k == T_SLASH || k == T_PERCENT {
-            out = parse_primary(out, t, src, next + 1);
+            out = parse_unary(out, t, src, next + 1);
             if get_u32(out, ERR) != 0 {
                 done = true;
             } else {
                 let rty: u32 = get_u32(out, R1);
-                if lty != TYPE_I32 || rty != TYPE_I32 {
+                if !is_numeric(lty) || !is_numeric(rty) || lty != rty {
                     out = ck_err(out, "err_bad_operator", "E3007", tstart(t, next));
                 }
-                out = put_u32(out, R1, TYPE_I32);
-                lty = TYPE_I32;
+                out = put_u32(out, R1, lty);
+                out = put_u32(out, R3, 0);
                 next = get_u32(out, R0);
             }
         } else {
@@ -267,11 +388,11 @@ fn parse_add(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
                 done = true;
             } else {
                 let rty: u32 = get_u32(out, R1);
-                if lty != TYPE_I32 || rty != TYPE_I32 {
+                if !is_numeric(lty) || !is_numeric(rty) || lty != rty {
                     out = ck_err(out, "err_bad_operator", "E3007", tstart(t, next));
                 }
-                out = put_u32(out, R1, TYPE_I32);
-                lty = TYPE_I32;
+                out = put_u32(out, R1, lty);
+                out = put_u32(out, R3, 0);
                 next = get_u32(out, R0);
             }
         } else {
@@ -280,6 +401,105 @@ fn parse_add(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
     }
     out = put_u32(out, R0, next);
     return out;
+}
+
+fn parse_cmp(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = parse_add(st, t, src, pos);
+    var lty: u32 = get_u32(out, R1);
+    var next: u32 = get_u32(out, R0);
+    var done: bool = false;
+    while !done {
+        let k: u32 = kind(t, next);
+        if k == T_EQEQ || k == T_NE || k == T_LT || k == T_LE || k == T_GT || k == T_GE {
+            out = parse_add(out, t, src, next + 1);
+            if get_u32(out, ERR) != 0 {
+                done = true;
+            } else {
+                let rty: u32 = get_u32(out, R1);
+                if lty != rty {
+                    out = ck_err(out, "err_bad_operator", "E3007", tstart(t, next));
+                }
+                out = put_u32(out, R1, TYPE_BOOL);
+                out = put_u32(out, R3, 0);
+                next = get_u32(out, R0);
+            }
+        } else {
+            done = true;
+        }
+    }
+    out = put_u32(out, R0, next);
+    return out;
+}
+
+fn parse_and(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = parse_cmp(st, t, src, pos);
+    var lty: u32 = get_u32(out, R1);
+    var next: u32 = get_u32(out, R0);
+    var done: bool = false;
+    while !done {
+        let k: u32 = kind(t, next);
+        if k == T_ANDAND {
+            out = parse_cmp(out, t, src, next + 1);
+            if get_u32(out, ERR) != 0 {
+                done = true;
+            } else {
+                let rty: u32 = get_u32(out, R1);
+                if lty != TYPE_BOOL || rty != TYPE_BOOL {
+                    out = ck_err(out, "err_bad_operator", "E3007", tstart(t, next));
+                }
+                out = put_u32(out, R1, TYPE_BOOL);
+                out = put_u32(out, R3, 0);
+                lty = TYPE_BOOL;
+                next = get_u32(out, R0);
+            }
+        } else {
+            done = true;
+        }
+    }
+    out = put_u32(out, R0, next);
+    return out;
+}
+
+fn parse_or(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = parse_and(st, t, src, pos);
+    var lty: u32 = get_u32(out, R1);
+    var next: u32 = get_u32(out, R0);
+    var done: bool = false;
+    while !done {
+        let k: u32 = kind(t, next);
+        if k == T_OROR {
+            out = parse_and(out, t, src, next + 1);
+            if get_u32(out, ERR) != 0 {
+                done = true;
+            } else {
+                let rty: u32 = get_u32(out, R1);
+                if lty != TYPE_BOOL || rty != TYPE_BOOL {
+                    out = ck_err(out, "err_bad_operator", "E3007", tstart(t, next));
+                }
+                out = put_u32(out, R1, TYPE_BOOL);
+                out = put_u32(out, R3, 0);
+                lty = TYPE_BOOL;
+                next = get_u32(out, R0);
+            }
+        } else {
+            done = true;
+        }
+    }
+    out = put_u32(out, R0, next);
+    return out;
+}
+
+fn parse_expr(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    return parse_or(st, t, src, pos);
 }
 
 // --- statements -------------------------------------------------------------
@@ -309,11 +529,12 @@ fn parse_let(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
 
     let s: u32 = tstart(t, name_pos);
     let e: u32 = tend(t, name_pos);
-    if st_has(out, src, s, e) {
+    let scope_base: u32 = get_u32(out, SCOPE_BASE);
+    if st_has_since(out, src, s, e, scope_base) {
         return ck_err(out, "err_duplicate_local", "E3004", s);
     }
 
-    out = parse_add(out, t, src, type_pos + 2);
+    out = parse_expr(out, t, src, type_pos + 2);
     if get_u32(out, ERR) != 0 {
         return out;
     }
@@ -322,8 +543,11 @@ fn parse_let(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
         return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, next));
     }
     let expr_ty: u32 = get_u32(out, R1);
+    let expr_lit: u32 = get_u32(out, R3);
     if expr_ty != ty {
-        return ck_err(out, "err_type_mismatch", "E3006", tstart(t, type_pos + 2));
+        if !(is_numeric(ty) && expr_ty == TYPE_I32 && expr_lit == 1) {
+            return ck_err(out, "err_type_mismatch", "E3006", tstart(t, type_pos + 2));
+        }
     }
 
     out = st_add(out, s, e, ty);
@@ -335,7 +559,7 @@ fn parse_return(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
     if get_u32(st, ERR) != 0 {
         return st;
     }
-    var out: Buf = parse_add(st, t, src, pos + 1);
+    var out: Buf = parse_expr(st, t, src, pos + 1);
     if get_u32(out, ERR) != 0 {
         return out;
     }
@@ -344,17 +568,86 @@ fn parse_return(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
         return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, next));
     }
     let expr_ty: u32 = get_u32(out, R1);
+    let expr_lit: u32 = get_u32(out, R3);
     let rty: u32 = get_u32(out, RTYPE);
     if expr_ty != rty {
-        return ck_err(out, "err_return_type", "E3012", tstart(t, pos + 1));
+        if !(is_numeric(rty) && expr_ty == TYPE_I32 && expr_lit == 1) {
+            return ck_err(out, "err_return_type", "E3012", tstart(t, pos + 1));
+        }
     }
     out = put_u32(out, R0, next + 1);
     return out;
 }
 
-fn parse_body(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+fn parse_if(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
     var out: Buf = st;
-    var next: u32 = pos;
+    let cond_pos: u32 = pos + 1;
+    out = parse_expr(out, t, src, cond_pos);
+    if get_u32(out, ERR) != 0 {
+        return out;
+    }
+    let cond_ty: u32 = get_u32(out, R1);
+    if cond_ty != TYPE_BOOL {
+        return ck_err(out, "err_type_mismatch", "E3006", tstart(t, cond_pos));
+    }
+    let body_pos: u32 = get_u32(out, R0);
+    if kind(t, body_pos) != T_LBRACE {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, body_pos));
+    }
+    out = parse_block(out, t, src, body_pos);
+    if get_u32(out, ERR) != 0 {
+        return out;
+    }
+    let next: u32 = get_u32(out, R0);
+    if kind(t, next) == T_ELSE {
+        let else_pos: u32 = next + 1;
+        if kind(t, else_pos) == T_IF {
+            out = parse_if(out, t, src, else_pos);
+        } else if kind(t, else_pos) == T_LBRACE {
+            out = parse_block(out, t, src, else_pos);
+        } else {
+            return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, else_pos));
+        }
+    }
+    return out;
+}
+
+fn parse_while(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = st;
+    let cond_pos: u32 = pos + 1;
+    out = parse_expr(out, t, src, cond_pos);
+    if get_u32(out, ERR) != 0 {
+        return out;
+    }
+    let cond_ty: u32 = get_u32(out, R1);
+    if cond_ty != TYPE_BOOL {
+        return ck_err(out, "err_type_mismatch", "E3006", tstart(t, cond_pos));
+    }
+    let body_pos: u32 = get_u32(out, R0);
+    if kind(t, body_pos) != T_LBRACE {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, body_pos));
+    }
+    out = parse_block(out, t, src, body_pos);
+    return out;
+}
+
+fn parse_block(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = st;
+    if kind(t, pos) != T_LBRACE {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, pos));
+    }
+    let entry: u32 = get_u32(out, COUNT);
+    out = put_u32(out, SCOPE_BASE, entry);
+    var next: u32 = pos + 1;
     var done: bool = false;
     while !done {
         if get_u32(out, ERR) != 0 {
@@ -369,13 +662,27 @@ fn parse_body(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
             } else if k == T_RETURN {
                 out = parse_return(out, t, src, next);
                 next = get_u32(out, R0);
+            } else if k == T_IF {
+                out = parse_if(out, t, src, next);
+                next = get_u32(out, R0);
+            } else if k == T_WHILE {
+                out = parse_while(out, t, src, next);
+                next = get_u32(out, R0);
             } else {
                 out = ck_err(out, "err_bad_item", "E2004", tstart(t, next));
                 done = true;
             }
         }
     }
-    out = put_u32(out, R0, next);
+    out = put_u32(out, COUNT, entry);
+    if get_u32(out, ERR) != 0 {
+        out = put_u32(out, R0, next);
+        return out;
+    }
+    if kind(t, next) != T_RBRACE {
+        return ck_err(out, "err_unterm_block", "E2001", tstart(t, next));
+    }
+    out = put_u32(out, R0, next + 1);
     return out;
 }
 
@@ -411,16 +718,13 @@ fn parse_fn(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
         return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, type_pos + 1));
     }
     out = put_u32(out, RTYPE, rty);
-    out = parse_body(out, t, src, type_pos + 2);
+    out = parse_block(out, t, src, type_pos + 1);
     if get_u32(out, ERR) != 0 {
         return out;
     }
     let close: u32 = get_u32(out, R0);
-    if kind(t, close) != T_RBRACE {
-        return ck_err(out, "err_unterm_block", "E2001", tstart(t, close));
-    }
-    if kind(t, close + 1) != T_EOF {
-        return ck_err(out, "err_bad_item", "E2004", tstart(t, close + 1));
+    if kind(t, close) != T_EOF {
+        return ck_err(out, "err_bad_item", "E2004", tstart(t, close));
     }
     out = put_u32(out, R0, close + 1);
     return out;
@@ -485,6 +789,16 @@ fn lex(src: Buf, n: u32) -> Buf {
             tokens = lexer_common.push_record(tokens, 2, start, i, aux);
             continue;
         }
+        if c == 34 {
+            let end: u32 = lexer_common.scan_quoted(src, n, i, 34);
+            if end == 0 {
+                buf_free(tokens);
+                return buf_new();
+            }
+            tokens = lexer_common.push_record(tokens, 4, i, end, 0);
+            i = end;
+            continue;
+        }
         let c1: u32 = lexer_common.at(src, n, i + 1);
         if c == 40 { tokens = lexer_common.push_record(tokens, 39, i, i + 1, 0); i += 1; }
         else if c == 41 { tokens = lexer_common.push_record(tokens, 40, i, i + 1, 0); i += 1; }
@@ -500,7 +814,30 @@ fn lex(src: Buf, n: u32) -> Buf {
         else if c == 42 { tokens = lexer_common.push_record(tokens, 60, i, i + 1, 0); i += 1; }
         else if c == 47 { tokens = lexer_common.push_record(tokens, 61, i, i + 1, 0); i += 1; }
         else if c == 37 { tokens = lexer_common.push_record(tokens, 62, i, i + 1, 0); i += 1; }
-        else if c == 61 { tokens = lexer_common.push_record(tokens, 68, i, i + 1, 0); i += 1; }
+        else if c == 61 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 69, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 68, i, i + 1, 0); i += 1; }
+        }
+        else if c == 33 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 70, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 66, i, i + 1, 0); i += 1; }
+        }
+        else if c == 60 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 72, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 71, i, i + 1, 0); i += 1; }
+        }
+        else if c == 62 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 74, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 73, i, i + 1, 0); i += 1; }
+        }
+        else if c == 38 {
+            if c1 == 38 { tokens = lexer_common.push_record(tokens, 77, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 63, i, i + 1, 0); i += 1; }
+        }
+        else if c == 124 {
+            if c1 == 124 { tokens = lexer_common.push_record(tokens, 78, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 64, i, i + 1, 0); i += 1; }
+        }
         else {
             buf_free(tokens);
             return buf_new();
@@ -533,6 +870,8 @@ fn main() -> i32 {
     st = put_u32(st, COUNT, 0);
     st = put_u32(st, ERR, 0);
     st = put_u32(st, RTYPE, 0);
+    st = put_u32(st, R3, 0);
+    st = put_u32(st, SCOPE_BASE, 0);
     st = parse_fn(st, tokens, src, 0);
 
     let failed: u32 = get_u32(st, ERR);

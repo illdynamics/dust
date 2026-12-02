@@ -2,7 +2,7 @@
 
 # Dust
 
-**Version:** [`v0.1.2-alpha`](VERSION) · **Quickstart:** [`QUICKSTART.md`](docs/QUICKSTART.md) ·
+**Version:** [`v0.1.3-alpha`](VERSION) · **Quickstart:** [`QUICKSTART.md`](docs/QUICKSTART.md) ·
 **Docs:** [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md) ·
 **Architecture:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 
@@ -15,7 +15,7 @@ project, or a clone of another same-named project.
 
 > Prettig gestoord, maar serieus wanneer het hoort. *(Quirky in spirit, serious when it matters.)*
 
-## Status: v0.1.2-alpha, early bootstrap, first native slice verified
+## Status: v0.1.3-alpha, early bootstrap, first native slice verified
 
 Milestones **M0**, **M1**, and **M3** are verified for an initial scalar subset;
 **M2 is partial**. The active path is:
@@ -44,13 +44,47 @@ I/O plus argv are available only through explicit `FsCap`/`ArgsCap` tokens.
 `create`, `run`, and `test` provide a minimal project workflow; `format`
 prints (or rewrites with `--write`) canonical, comment-preserving layout.
 C-callable scalar exports are available with `export fn` plus `emit --lib`.
-Non-scalar/aggregate enum payloads, ownership/regions, effects,
-modules/imports, concurrency, self-hosting, and a non-scalar export ABI are
-**not** implemented.
+Non-scalar/aggregate enum payloads, effects, concurrency, self-hosting,
+and a non-scalar export ABI are **not** implemented. Ownership/regions and
+modules/imports are implemented for the current scalar/function subset and
+remain partial against the full language contract.
 
 There is no active Rust/Cargo/.NET implementation or dependency. See
 `docs/STATUS.md` for the feature matrix, `docs/design/m3-report.md` for evidence, and
 `docs/TODO.md` for the dependency-ordered frontier.
+
+## Current state
+
+Percentages are rough, honest estimates against the path to the full Dust
+language and the M9 production self-hosted compiler. They are not measured
+performance, memory-safety, or MCU-readiness claims.
+
+| Area | State | Est. complete |
+|---|---|---|
+| C11 seed compiler (lex/parse/check/HIR/DIR/C11/native) | implemented and tested | 90% |
+| Dust-written utilities (source, tokens, stored lexer, parser) | implemented and tested | 85% |
+| Dust-written checker (`checker_stored.dust`) | partial: scalar types + `if`/`while`/comparisons | 55% |
+| Dust-written DIR emitter (`dir_stored.dust`) | partial: bounded scalar slice only | 35% |
+| Ownership/regions/linear (S06) bootstrap subset | verified | 100% of subset |
+| Modules/imports/manifests/tooling | partial | 60% |
+| Generics/shape sharing/comptime | designed only | 5% |
+| Effects/capabilities/handlers | designed only | 5% |
+| Concurrency/actors | designed only | 5% |
+| Components/hot-patching | designed only | 5% |
+| LSP/coverage fuzz/release gates | partial or unsupported | 15% |
+| Self-hosting stages (S19-T04/T05/T06, MH) | not started | 0% |
+| M9 production compiler | not met (gated by MH) | 0% |
+
+Overall bootstrap-to-M9 estimate: **~30% complete**.
+
+What is next on the critical path:
+
+1. Finish S19-T03c5c: extend the Dust-written DIR emitter to binary/bool/str
+   records, control-flow blocks, aggregates, and non-`main` functions.
+2. S19-T04 stage1→stage2→stage3, S19-T05 seed-independent path, and S19-T06/MH
+   gate, which are hard prerequisites for M9.
+3. Independent ready work: function effect-row parsing (S11-T01b2), LSP
+   JSON-RPC framing (S15-T03), and coverage-guided fuzzing (S17-T02).
 
 ## Direction
 
