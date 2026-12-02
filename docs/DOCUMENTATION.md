@@ -11,30 +11,30 @@ to reproducible evidence.
 | Goal | Read |
 |---|---|
 | Understand the project in five minutes | [`../README.md`](../README.md) |
-| Build, install, and run Dust | [`../QUICKSTART.md`](../QUICKSTART.md) |
-| See the current implementation status | [`../STATUS.md`](../STATUS.md) |
-| Read the language contract | [`../SPEC.md`](../SPEC.md) |
+| Build, install, and run Dust | [`QUICKSTART.md`](QUICKSTART.md) |
+| See the current implementation status | [`STATUS.md`](STATUS.md) |
+| Read the language contract | [`SPEC.md`](SPEC.md) |
 | Understand the compiler design | [`ARCHITECTURE.md`](ARCHITECTURE.md) |
 
 ## Canonical project documents
 
 - [`../README.md`](../README.md) — project overview, status headline, build
   commands, and document index.
-- [`../QUICKSTART.md`](../QUICKSTART.md) — the shortest supported path from a
+- [`QUICKSTART.md`](QUICKSTART.md) — the shortest supported path from a
   fresh checkout to a running Dust program and an installed compiler.
 - [`../VERSION`](../VERSION) — the single release version string used by the
   build, CLI, and release packaging.
-- [`../SPEC.md`](../SPEC.md) — authoritative language syntax and semantics for
+- [`SPEC.md`](SPEC.md) — authoritative language syntax and semantics for
   the implemented and planned subset.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — bootstrap stages, compiler pipeline,
   diagnostics, runtime profiles, targets, and self-hosting architecture.
-- [`../STATUS.md`](../STATUS.md) — implemented/partial/designed/unsupported
+- [`STATUS.md`](STATUS.md) — implemented/partial/designed/unsupported
   feature matrix with evidence references.
-- [`../DECISIONS.md`](../DECISIONS.md) — binding engineering decisions and their
+- [`DECISIONS.md`](DECISIONS.md) — binding engineering decisions and their
   supersession history.
-- [`../TODO.md`](../TODO.md) — dependency-ordered task ledger and current
+- [`TODO.md`](TODO.md) — dependency-ordered task ledger and current
   frontier.
-- [`../CHANGELOG.md`](../CHANGELOG.md) — dated implementation history and test
+- [`CHANGELOG.md`](CHANGELOG.md) — dated implementation history and test
   totals.
 - [`../AGENT_STATE.md`](../AGENT_STATE.md), [`../NEXT_SESSION.md`](../NEXT_SESSION.md),
   [`../current-state.md`](../current-state.md) — working snapshots for the next
