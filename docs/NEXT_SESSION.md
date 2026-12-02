@@ -1,6 +1,6 @@
 # Next Session — resume here
 
-Updated: 2026-12-02 (release v0.1.1-alpha, after bounded S19-T03c5c slice; B1 95).
+Updated: 2026-12-02 (release v0.1.2-alpha, after bounded S19-T03c5c slice; B1 95).
 
 ## State in one line
 C11 seed green (18/18; B1 95). `checker_stored.dust` + `dir_stored.dust`

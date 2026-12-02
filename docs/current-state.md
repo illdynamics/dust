@@ -1,4 +1,4 @@
-# Dust — Current State (2026-12-02, session 10, release v0.1.1-alpha)
+# Dust — Current State (2026-12-02, session 10, release v0.1.2-alpha)
 
 Snapshot after the bounded **S19-T03c5c** slice landed: Dust-written
 `checker_stored.dust` name/type gate + `dir_stored.dust` DIR-record emitter

@@ -2,7 +2,7 @@
 
 # Dust
 
-**Version:** [`v0.1.1-alpha`](VERSION) · **Quickstart:** [`QUICKSTART.md`](docs/QUICKSTART.md) ·
+**Version:** [`v0.1.2-alpha`](VERSION) · **Quickstart:** [`QUICKSTART.md`](docs/QUICKSTART.md) ·
 **Docs:** [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md) ·
 **Architecture:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 
@@ -15,7 +15,7 @@ project, or a clone of another same-named project.
 
 > Prettig gestoord, maar serieus wanneer het hoort. *(Quirky in spirit, serious when it matters.)*
 
-## Status: v0.1.1-alpha, early bootstrap, first native slice verified
+## Status: v0.1.2-alpha, early bootstrap, first native slice verified
 
 Milestones **M0**, **M1**, and **M3** are verified for an initial scalar subset;
 **M2 is partial**. The active path is:
