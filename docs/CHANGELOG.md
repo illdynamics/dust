@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.1.3-alpha — 2026-12-02
+
+- **Version bump.** `VERSION` is now `0.1.3-alpha`; the C11 seed embeds it at
+  build time so `build/dustc-bootstrap --version` reports `0.1.3-alpha`.
+- **S19-T03c5c checker slice extended (VERIFIED).** `compiler/checker_stored.dust`
+  now type-checks `u32`/`i64`/`u64`/`str` scalar names, `if`/`else`, `while`,
+  comparison operators (`==`, `!=`, `<`, `<=`, `>`, `>=`), logical `&&`/`||`,
+  unary `!`/`-`, string literals, and lexical block scoping with shadowing.
+  It still checks only a single `main` function and does not implement
+  ownership/move/region semantics, aggregates, slices, calls, or non-`main`
+  functions.
+- **B1 harness extended.** Bootstrap/B1 suite 95 -> **99** checks; new
+  control-flow positive, scoped-shadowing positive, non-bool condition
+  negative, and `u32`/`bool` mismatch negative.
+- **Documentation.** README gains a current-state percentage table; internal
+  documentation links fixed after the docs move; `DOCUMENTATION.md` now points
+  to the in-`docs/` working snapshots.
+- Test totals: `make CC=cc test` **18/18 suites**; unit 156, CLI 130, E2E 181,
+  fuzz 101, **B1 99**, core/alloc/freestanding/std/cross PASS;
+  `check-independence` PASS.
+
 ## v0.1.2-alpha — 2026-12-02
 
 - **Version bump.** `VERSION` is now `0.1.2-alpha`; the C11 seed embeds it at

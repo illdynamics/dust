@@ -1,6 +1,6 @@
 # Dust Documentation
 
-Version: `v0.1.0-alpha` (see [`../VERSION`](../VERSION)).
+Version: `v0.1.3-alpha` (see [`../VERSION`](../VERSION)).
 
 This file is the map for the Dust documentation set. It explains what each
 document is for, which documents are authoritative, and how to keep claims tied
@@ -34,10 +34,13 @@ to reproducible evidence.
   supersession history.
 - [`TODO.md`](TODO.md) — dependency-ordered task ledger and current
   frontier.
+- [`tasklist.md`](tasklist.md) — next exact tasks (ready queue).
+- [`tasklist-report.md`](tasklist-report.md) — session end report.
+- [`current-state.md`](current-state.md) — current milestone/state snapshot.
 - [`CHANGELOG.md`](CHANGELOG.md) — dated implementation history and test
   totals.
-- [`../AGENT_STATE.md`](../AGENT_STATE.md), [`../NEXT_SESSION.md`](../NEXT_SESSION.md),
-  [`../current-state.md`](../current-state.md) — working snapshots for the next
+- [`AGENT_STATE.md`](AGENT_STATE.md), [`NEXT_SESSION.md`](NEXT_SESSION.md),
+  [`current-state.md`](current-state.md) — working snapshots for the next
   implementation session.
 
 ## Design notes
@@ -65,13 +68,13 @@ plan for one area. Useful entry points include:
 
 ## Historical research
 
-- [`../dust-brainstorm.md`](../dust-brainstorm.md) — primary conceptual research
+- [`dust-brainstorm.md`](dust-brainstorm.md) — primary conceptual research
   source. It contains hypotheses and is not an implementation claim.
-- [`../dust-deep-research.md`](../dust-deep-research.md) — historical
+- [`dust-deep-research.md`](dust-deep-research.md) — historical
   engineering research. It describes an unrelated .NET/DustLanguage project and
   is not an active build recipe.
-- [`../DUST_FULL_BUILD_PROMPT.md`](../DUST_FULL_BUILD_PROMPT.md) and
-  [`../DUST_KICKSTARTER.md`](../DUST_KICKSTARTER.md) — historical build
+- [`DUST_FULL_BUILD_PROMPT.md`](DUST_FULL_BUILD_PROMPT.md) and
+  [`DUST_KICKSTARTER.md`](DUST_KICKSTARTER.md) — historical build
   authorities for the revision 2.0 reset.
 
 ## Evidence rules
@@ -93,7 +96,7 @@ MCU-readiness, and hot-patch benefits are not claimed.
 
 The release version is stored once in [`../VERSION`](../VERSION) and embedded
 into the C11 seed at build time. Git release tags use the `v` prefix, for
-example `v0.1.0-alpha`. `make dist` builds an installable host tarball, and the
+example `v0.1.3-alpha`. `make dist` builds an installable host tarball, and the
 GitHub release workflow publishes that artifact for `v*` tags.
 
 ## Documentation conventions

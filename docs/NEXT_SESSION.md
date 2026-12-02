@@ -1,11 +1,12 @@
 # Next Session — resume here
 
-Updated: 2026-12-02 (release v0.1.2-alpha, after bounded S19-T03c5c slice; B1 95).
+Updated: 2026-12-02 (release v0.1.3-alpha, after extended S19-T03c5c checker
+slice; B1 99).
 
 ## State in one line
-C11 seed green (18/18; B1 95). `checker_stored.dust` + `dir_stored.dust`
-landed as a bounded scalar slice of S19-T03c5c; next is full
-scalar/control-flow parity.
+C11 seed green (18/18; B1 99). `checker_stored.dust` now type-checks a
+scalar/control-flow subset; `dir_stored.dust` remains a bounded scalar slice.
+Next is DIR parity for binary/bool/str/control-flow.
 
 ## Do not
 - Do not run Cargo, add `.rs`, use Rust/.NET/Cranelift.
@@ -16,7 +17,7 @@ scalar/control-flow parity.
 ```sh
 cd /x/dust
 make CC=cc bootstrap
-make CC=cc test          # expect 18/18; B1 95
+make CC=cc test          # expect 18/18; B1 99
 make check-independence
 ```
 
@@ -26,5 +27,6 @@ make check-independence
 3. `TODO.md` S19-T03c5c (next frontier), S19-T04/T05/T06/MH.
 
 ## Next exact task
-Extend **S19-T03c5c** to full scalar/control-flow parity: `if`/`while`/`match`,
-more scalar types, and binary/bool/str DIR records, then diff DIR vs C.
+Extend `dir_stored.dust` to binary/bool/str DIR records and control-flow blocks,
+then diff against the C seed; then extend `checker_stored.dust` to `match`,
+non-`main` functions, and calls.

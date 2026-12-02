@@ -704,6 +704,40 @@ checker_error_case undefined "$OUT/chk_undef.dust" E3005
 checker_error_case mismatch "$OUT/chk_mismatch.dust" E3006
 checker_error_case return "$OUT/chk_return.dust" E3012
 
+# Extended checker slice: more scalar types + if/else/while + comparisons.
+# The gate must accept scoped shadowing and reject non-bool conditions.
+printf 'fn main() -> i32 {\n    let a: i32 = 1;\n    var b: bool = true;\n    if b {\n        let c: u32 = 2;\n        while a < 3 {\n            var d: i64 = 4;\n        }\n    } else {\n        let e: u32 = 5;\n    }\n    return a;\n}\n' >"$OUT/chk_control.dust"
+set +e
+"$OUT/checker_stored" "$OUT/chk_control.dust" >"$OUT/chk_control.stdout" 2>"$OUT/chk_control.stderr"
+chk_control_rc=$?
+set -e
+if [ "$chk_control_rc" -eq 0 ] && [ ! -s "$OUT/chk_control.stdout" ]; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: checker_stored control-flow positive failed (rc $chk_control_rc)" >&2
+    sed 's/^/  /' "$OUT/chk_control.stdout" >&2 || true
+    fail=$((fail + 1))
+fi
+
+printf 'fn main() -> i32 {\n    if 1 { return 1; }\n    return 0;\n}\n' >"$OUT/chk_badcond.dust"
+checker_error_case badcond "$OUT/chk_badcond.dust" E3006
+
+printf 'fn main() -> u32 {\n    let x: u32 = true;\n    return x;\n}\n' >"$OUT/chk_u32mis.dust"
+checker_error_case u32mis "$OUT/chk_u32mis.dust" E3006
+
+printf 'fn main() -> i32 {\n    if true {\n        let x: i32 = 1;\n    }\n    let x: i32 = 2;\n    return x;\n}\n' >"$OUT/chk_scope.dust"
+set +e
+"$OUT/checker_stored" "$OUT/chk_scope.dust" >"$OUT/chk_scope.stdout" 2>"$OUT/chk_scope.stderr"
+chk_scope_rc=$?
+set -e
+if [ "$chk_scope_rc" -eq 0 ] && [ ! -s "$OUT/chk_scope.stdout" ]; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: checker_stored scope positive failed (rc $chk_scope_rc)" >&2
+    sed 's/^/  /' "$OUT/chk_scope.stdout" >&2 || true
+    fail=$((fail + 1))
+fi
+
 # S19-T03c5c: Dust-written DIR-record emitter (dir_stored.dust).
 if "$BIN" build "$ROOT/compiler/dir_stored.dust" -o "$OUT/dir_stored" >"$OUT/dir_build.stdout" 2>"$OUT/dir_build.stderr"; then
     pass=$((pass + 1))
