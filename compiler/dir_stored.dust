@@ -1,0 +1,421 @@
+module dir_stored;
+
+// S19-T03c5c (bounded slice) — Dust-written DIR-record emitter.
+//
+// Reads a source file through fs_read, lexes a bounded scalar subset, and
+// emits a DIR dump that is byte-identical to the C seed for shared fixtures of
+// the form:
+//
+//   fn main() -> i32 {
+//       [let/var x: i32 = <int literal>;]*
+//       return <int literal | identifier>;
+//   }
+//
+// It reproduces the C seed's slot/value/block numbering and instruction
+// ordering (const.int -> store -> load -> ret). Bounded limitation: only a
+// single trailing return of a single int literal or identifier is emitted;
+// binary expressions, control flow, bool/aggregates, and multi-return bodies
+// are outside this slice.
+
+import lexer_common;
+
+const T_EOF: u32 = 0;
+const T_IDENT: u32 = 1;
+const T_INT: u32 = 2;
+const T_FN: u32 = 18;
+const T_LET: u32 = 24;
+const T_VAR: u32 = 37;
+const T_RETURN: u32 = 30;
+const T_LPAREN: u32 = 39;
+const T_RPAREN: u32 = 40;
+const T_LBRACE: u32 = 41;
+const T_RBRACE: u32 = 42;
+const T_SEMICOLON: u32 = 46;
+const T_COLON: u32 = 47;
+const T_ARROW: u32 = 52;
+const T_EQ: u32 = 68;
+
+// State-buffer slots.
+const SLOT_COUNT: u32 = 0;
+const ERR: u32 = 4;
+const SLOT_BASE: u32 = 8;
+
+fn put_u32(b: own Buf, off: u32, v: u32) -> Buf {
+    var out: Buf = b;
+    out = buf_set(out, off as usize, (v & 255) as u8);
+    out = buf_set(out, (off + 1) as usize, ((v >> 8) & 255) as u8);
+    out = buf_set(out, (off + 2) as usize, ((v >> 16) & 255) as u8);
+    out = buf_set(out, (off + 3) as usize, ((v >> 24) & 255) as u8);
+    return out;
+}
+
+fn get_u32(b: Buf, off: u32) -> u32 {
+    let b0: u32 = lexer_common.read_u8(b, off as usize);
+    let b1: u32 = lexer_common.read_u8(b, (off + 1) as usize);
+    let b2: u32 = lexer_common.read_u8(b, (off + 2) as usize);
+    let b3: u32 = lexer_common.read_u8(b, (off + 3) as usize);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+fn kind(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u8(t, (i * 16) as usize);
+}
+fn tstart(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u32(t, (i * 16 + 4) as usize);
+}
+fn tend(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u32(t, (i * 16 + 8) as usize);
+}
+fn taux(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u32(t, (i * 16 + 12) as usize);
+}
+
+fn bytes_eq(src: Buf, a: u32, b: u32, s: u32, e: u32) -> bool {
+    if b - a != e - s {
+        return false;
+    }
+    var i: u32 = 0;
+    while i < b - a {
+        if buf_get(src, (a + i) as usize) != buf_get(src, (s + i) as usize) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn slot_add(st: own Buf, ns: u32, ne: u32, ds: u32, de: u32, is_mut: u32) -> Buf {
+    let n: u32 = get_u32(st, SLOT_COUNT);
+    let base: u32 = SLOT_BASE + n * 20;
+    var out: Buf = st;
+    out = put_u32(out, base, ns);
+    out = put_u32(out, base + 4, ne);
+    out = put_u32(out, base + 8, ds);
+    out = put_u32(out, base + 12, de);
+    out = put_u32(out, base + 16, is_mut);
+    out = put_u32(out, SLOT_COUNT, n + 1);
+    return out;
+}
+
+fn slot_find(st: Buf, src: Buf, s: u32, e: u32) -> u32 {
+    let n: u32 = get_u32(st, SLOT_COUNT);
+    var i: u32 = 0;
+    while i < n {
+        let base: u32 = SLOT_BASE + i * 20;
+        let ns: u32 = get_u32(st, base);
+        let ne: u32 = get_u32(st, base + 4);
+        if bytes_eq(src, ns, ne, s, e) {
+            return i;
+        }
+        i += 1;
+    }
+    return 4294967295;
+}
+
+fn print_slice(src: Buf, s: u32, e: u32) {
+    var tmp: Buf = buf_new();
+    var i: u32 = s;
+    while i < e {
+        tmp = buf_push(tmp, buf_get(src, i as usize));
+        i += 1;
+    }
+    print_str(buf_as_str(tmp));
+    buf_free(tmp);
+    return;
+}
+
+fn lex(src: Buf, n: u32) -> Buf {
+    var tokens: Buf = buf_new();
+    var i: u32 = 0;
+    while i < n {
+        let c: u32 = lexer_common.at(src, n, i);
+        if c == 0 {
+            buf_free(tokens);
+            return buf_new();
+        }
+        if lexer_common.is_space(c) {
+            i += 1;
+            continue;
+        }
+        if c == 47 && lexer_common.at(src, n, i + 1) == 47 {
+            i += 2;
+            while i < n && lexer_common.at(src, n, i) != 10 && lexer_common.at(src, n, i) != 13 {
+                i += 1;
+            }
+            continue;
+        }
+        if c == 47 && lexer_common.at(src, n, i + 1) == 42 {
+            var depth: u32 = 1;
+            i += 2;
+            while i < n && depth > 0 {
+                let d: u32 = lexer_common.at(src, n, i);
+                if d == 47 && lexer_common.at(src, n, i + 1) == 42 {
+                    depth += 1;
+                    i += 2;
+                } else if d == 42 && lexer_common.at(src, n, i + 1) == 47 {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if lexer_common.is_ident_start(c) {
+            let start: u32 = i;
+            i += 1;
+            while i < n && lexer_common.is_ident_continue(lexer_common.at(src, n, i)) {
+                i += 1;
+            }
+            var kk: u32 = lexer_common.keyword_kind(src, start, i);
+            if i - start == 1 && c == 95 {
+                kk = 57;
+            }
+            tokens = lexer_common.push_record(tokens, kk, start, i, 0);
+            continue;
+        }
+        if lexer_common.is_digit(c) {
+            let start: u32 = i;
+            i = lexer_common.scan_number(src, n, i);
+            let radix: u32 = lexer_common.number_radix(src, n, start);
+            let aux: u32 = lexer_common.decode_aux(src, n, start, i, radix);
+            tokens = lexer_common.push_record(tokens, 2, start, i, aux);
+            continue;
+        }
+        let c1: u32 = lexer_common.at(src, n, i + 1);
+        if c == 40 { tokens = lexer_common.push_record(tokens, 39, i, i + 1, 0); i += 1; }
+        else if c == 41 { tokens = lexer_common.push_record(tokens, 40, i, i + 1, 0); i += 1; }
+        else if c == 123 { tokens = lexer_common.push_record(tokens, 41, i, i + 1, 0); i += 1; }
+        else if c == 125 { tokens = lexer_common.push_record(tokens, 42, i, i + 1, 0); i += 1; }
+        else if c == 59 { tokens = lexer_common.push_record(tokens, 46, i, i + 1, 0); i += 1; }
+        else if c == 58 { tokens = lexer_common.push_record(tokens, 47, i, i + 1, 0); i += 1; }
+        else if c == 45 {
+            if c1 == 62 { tokens = lexer_common.push_record(tokens, 52, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 59, i, i + 1, 0); i += 1; }
+        }
+        else if c == 43 { tokens = lexer_common.push_record(tokens, 58, i, i + 1, 0); i += 1; }
+        else if c == 42 { tokens = lexer_common.push_record(tokens, 60, i, i + 1, 0); i += 1; }
+        else if c == 47 { tokens = lexer_common.push_record(tokens, 61, i, i + 1, 0); i += 1; }
+        else if c == 37 { tokens = lexer_common.push_record(tokens, 62, i, i + 1, 0); i += 1; }
+        else if c == 61 { tokens = lexer_common.push_record(tokens, 68, i, i + 1, 0); i += 1; }
+        else {
+            buf_free(tokens);
+            return buf_new();
+        }
+    }
+    tokens = lexer_common.push_record(tokens, 0, n, n, 0);
+    return tokens;
+}
+
+fn rbrace_end(t: Buf) -> u32 {
+    var i: u32 = 0;
+    while kind(t, i) != T_EOF {
+        if kind(t, i) == T_RBRACE {
+            return tend(t, i);
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    let fs: FsCap = cap_fs();
+    let args: ArgsCap = cap_args();
+    var path: str = "tests/bootstrap/dir_input.dust";
+    if args_count(args) > 1 {
+        path = args_str(args, 1);
+    }
+    let src: Buf = fs_read(fs, path);
+    if buf_is_err(src) {
+        print_str("error=err_io\n");
+        return 2;
+    }
+    let n: u32 = buf_len(src) as u32;
+    let tokens: Buf = lex(src, n);
+    if buf_len(tokens) == 0 {
+        buf_free(src);
+        return lexer_common.fail("err_unexpected_char", "E1001", 0, 4);
+    }
+    let fn_end: u32 = rbrace_end(tokens);
+
+    if kind(tokens, 0) != T_FN || kind(tokens, 1) != T_IDENT ||
+        kind(tokens, 2) != T_LPAREN || kind(tokens, 3) != T_RPAREN ||
+        kind(tokens, 4) != T_ARROW || kind(tokens, 5) != T_IDENT ||
+        kind(tokens, 6) != T_LBRACE {
+        buf_free(src);
+        buf_free(tokens);
+        return 5;
+    }
+
+    var st: Buf = buf_new();
+    st = put_u32(st, SLOT_COUNT, 0);
+    st = put_u32(st, ERR, 0);
+
+    var value_count: u32 = 0;
+    var pos: u32 = 7;
+    var scanning: bool = true;
+    while scanning {
+        let k: u32 = kind(tokens, pos);
+        if k == T_RBRACE || k == T_EOF {
+            scanning = false;
+        } else if k == T_LET || k == T_VAR {
+            var is_mut: u32 = 0;
+            if k == T_VAR {
+                is_mut = 1;
+            }
+            let name_pos: u32 = pos + 1;
+            let decl_start: u32 = tstart(tokens, pos);
+            let decl_end: u32 = tend(tokens, pos + 6);
+            st = slot_add(st, tstart(tokens, name_pos), tend(tokens, name_pos),
+                          decl_start, decl_end, is_mut);
+            value_count += 1;
+            pos = pos + 7;
+        } else if k == T_RETURN {
+            value_count += 1;
+            pos = pos + 3;
+        } else {
+            scanning = false;
+        }
+    }
+
+    print_str("dir-program functions=1 structs=0 enums=0\n");
+    print_str("fn main -> i32 @0..");
+    print_u32(fn_end);
+    print_str("\n");
+
+    let slot_count: u32 = get_u32(st, SLOT_COUNT);
+    var i: u32 = 0;
+    while i < slot_count {
+        let base: u32 = SLOT_BASE + i * 20;
+        let ns: u32 = get_u32(st, base);
+        let ne: u32 = get_u32(st, base + 4);
+        let ds: u32 = get_u32(st, base + 8);
+        let de: u32 = get_u32(st, base + 12);
+        let is_mut: u32 = get_u32(st, base + 16);
+        print_str("  slot s");
+        print_u32(i);
+        print_str(" ");
+        print_slice(src, ns, ne);
+        print_str(" : i32 mut=");
+        if is_mut == 1 {
+            print_str("yes");
+        } else {
+            print_str("no");
+        }
+        print_str(" @");
+        print_u32(ds);
+        print_str("..");
+        print_u32(de);
+        print_str("\n");
+        i += 1;
+    }
+
+    var v: u32 = 0;
+    while v < value_count {
+        print_str("  value v");
+        print_u32(v);
+        print_str(" : i32 def-b0\n");
+        v += 1;
+    }
+
+    print_str("  block b0 @0..");
+    print_u32(fn_end);
+    print_str("\n");
+
+    var vid: u32 = 0;
+    var sid: u32 = 0;
+    var p2: u32 = 7;
+    var emitting: bool = true;
+    while emitting {
+        let k2: u32 = kind(tokens, p2);
+        if k2 == T_RBRACE || k2 == T_EOF {
+            emitting = false;
+        } else if k2 == T_LET || k2 == T_VAR {
+            let lit_pos: u32 = p2 + 5;
+            let lit_val: u32 = taux(tokens, lit_pos) & 268435455;
+            let ls: u32 = tstart(tokens, lit_pos);
+            let le: u32 = tend(tokens, lit_pos);
+            let ds: u32 = tstart(tokens, p2);
+            let de: u32 = tend(tokens, p2 + 6);
+            print_str("    v");
+            print_u32(vid);
+            print_str(" = const.int ");
+            print_u32(lit_val);
+            print_str(" : i32 @");
+            print_u32(ls);
+            print_str("..");
+            print_u32(le);
+            print_str("\n");
+            print_str("           store s");
+            print_u32(sid);
+            print_str(" <- v");
+            print_u32(vid);
+            print_str(" : i32 @");
+            print_u32(ds);
+            print_str("..");
+            print_u32(de);
+            print_str("\n");
+            vid += 1;
+            sid += 1;
+            p2 = p2 + 7;
+        } else if k2 == T_RETURN {
+            let expr_kind: u32 = kind(tokens, p2 + 1);
+            let rs: u32 = tstart(tokens, p2);
+            let re: u32 = tend(tokens, p2 + 2);
+            if expr_kind == T_INT {
+                let lit_val: u32 = taux(tokens, p2 + 1) & 268435455;
+                let ls: u32 = tstart(tokens, p2 + 1);
+                let le: u32 = tend(tokens, p2 + 1);
+                print_str("    v");
+                print_u32(vid);
+                print_str(" = const.int ");
+                print_u32(lit_val);
+                print_str(" : i32 @");
+                print_u32(ls);
+                print_str("..");
+                print_u32(le);
+                print_str("\n");
+            } else if expr_kind == T_IDENT {
+                let s: u32 = tstart(tokens, p2 + 1);
+                let e: u32 = tend(tokens, p2 + 1);
+                let target: u32 = slot_find(st, src, s, e);
+                if target == 4294967295 {
+                    buf_free(src);
+                    buf_free(tokens);
+                    buf_free(st);
+                    return 5;
+                }
+                print_str("    v");
+                print_u32(vid);
+                print_str(" = load s");
+                print_u32(target);
+                print_str(" : i32 @");
+                print_u32(s);
+                print_str("..");
+                print_u32(e);
+                print_str("\n");
+            } else {
+                buf_free(src);
+                buf_free(tokens);
+                buf_free(st);
+                return 5;
+            }
+            print_str("    ret v");
+            print_u32(vid);
+            print_str(" @");
+            print_u32(rs);
+            print_str("..");
+            print_u32(re);
+            print_str("\n");
+            vid += 1;
+            p2 = p2 + 3;
+        } else {
+            emitting = false;
+        }
+    }
+
+    buf_free(src);
+    buf_free(tokens);
+    buf_free(st);
+    return 0;
+}

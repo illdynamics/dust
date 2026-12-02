@@ -23,7 +23,7 @@ Milestones **M0**, **M1**, and **M3** are verified for an initial scalar subset;
 ```text
 portable C11 seed (bootstrap/c11, dustc-bootstrap)   [working]
   -> native Dust subset                             [working subset]
-  -> Dust-written compiler                          [B1 fixtures only]
+  -> Dust-written compiler                          [B1 + bounded checker/DIR]
   -> staged self-hosted production compiler         [not started]
 ```
 
