@@ -2,7 +2,7 @@
 
 # Dust
 
-**Version:** [`v0.1.0-alpha`](VERSION) · **Quickstart:** [`QUICKSTART.md`](QUICKSTART.md) ·
+**Version:** [`v0.1.1-alpha`](VERSION) · **Quickstart:** [`QUICKSTART.md`](docs/QUICKSTART.md) ·
 **Docs:** [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md) ·
 **Architecture:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 
@@ -15,7 +15,7 @@ project, or a clone of another same-named project.
 
 > Prettig gestoord, maar serieus wanneer het hoort. *(Quirky in spirit, serious when it matters.)*
 
-## Status: v0.1.0-alpha, early bootstrap, first native slice verified
+## Status: v0.1.1-alpha, early bootstrap, first native slice verified
 
 Milestones **M0**, **M1**, and **M3** are verified for an initial scalar subset;
 **M2 is partial**. The active path is:
@@ -49,8 +49,8 @@ modules/imports, concurrency, self-hosting, and a non-scalar export ABI are
 **not** implemented.
 
 There is no active Rust/Cargo/.NET implementation or dependency. See
-`STATUS.md` for the feature matrix, `docs/design/m3-report.md` for evidence, and
-`TODO.md` for the dependency-ordered frontier.
+`docs/STATUS.md` for the feature matrix, `docs/design/m3-report.md` for evidence, and
+`docs/TODO.md` for the dependency-ordered frontier.
 
 ## Direction
 
@@ -116,18 +116,18 @@ linkable ASan/UBSan runtime libraries.
 
 ## Documentation
 
-- [`QUICKSTART.md`](QUICKSTART.md) — build, run, install, and package Dust.
+- [`QUICKSTART.md`](docs/QUICKSTART.md) — build, run, install, and package Dust.
 - [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md) — documentation map, evidence
   rules, and versioning conventions.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — bootstrap, compiler pipeline,
   diagnostics, runtime, targets, and self-hosting architecture.
-- [`SPEC.md`](SPEC.md) — authoritative language syntax/semantics actually
+- [`SPEC.md`](docs/SPEC.md) — authoritative language syntax/semantics actually
   supported or planned.
-- [`STATUS.md`](STATUS.md) — implemented/partial/designed/unsupported matrix.
-- [`DECISIONS.md`](DECISIONS.md) — binding decisions; D-0001 supersedes the old
+- [`STATUS.md`](docs/STATUS.md) — implemented/partial/designed/unsupported matrix.
+- [`DECISIONS.md`](docs/DECISIONS.md) — binding decisions; D-0001 supersedes the old
   Rust D-S02-1.
-- [`TODO.md`](TODO.md) — canonical dependency-aware task ledger including S19/MH.
-- [`CHANGELOG.md`](CHANGELOG.md) — dated implementation history and test totals.
+- [`TODO.md`](docs/TODO.md) — canonical dependency-aware task ledger including S19/MH.
+- [`CHANGELOG.md`](docs/CHANGELOG.md) — dated implementation history and test totals.
 - [`VERSION`](VERSION) — release version embedded in the CLI and packaging.
 - [`docs/design/`](docs/design/) — focused design notes, including
   [`independence-reset.md`](docs/design/independence-reset.md),
@@ -135,15 +135,15 @@ linkable ASan/UBSan runtime libraries.
   [`m3-report.md`](docs/design/m3-report.md),
   [`runtime-profiles.md`](docs/design/runtime-profiles.md), and
   [`buffers.md`](docs/design/buffers.md).
-- [`dust-brainstorm.md`](dust-brainstorm.md) — primary conceptual research source
+- [`dust-brainstorm.md`](docs/dust-brainstorm.md) — primary conceptual research source
   (hypotheses).
-- [`dust-deep-research.md`](dust-deep-research.md) — **historical** engineering
+- [`dust-deep-research.md`](docs/dust-deep-research.md) — **historical** engineering
   research; it assumes an unrelated .NET/DustLanguage project and is not an
   active build recipe.
 
 ## Contributing
 
-Keep changes small, tested, and aligned with `SPEC.md`. Do not introduce Rust,
+Keep changes small, tested, and aligned with `docs/SPEC.md`. Do not introduce Rust,
 Cargo, Cranelift, .NET, an unrelated same-named Dust implementation, or a hidden
 foreign semantic core. Never claim a test, benchmark, hardware result, or
 self-hosting stage without reproducible evidence.

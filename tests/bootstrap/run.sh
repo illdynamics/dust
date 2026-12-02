@@ -617,6 +617,37 @@ else
     fail=$((fail + 1))
 fi
 
+# S19-T03c5c prerequisite: state-buffer result-threading convention. The
+# bootstrap subset has no tuples/out-params; buf_set enables named call-frame
+# slots so recursive checker functions can return (cursor, type, value-id).
+if "$BIN" build "$ROOT/compiler/statebuf.dust" -o "$OUT/statebuf" >"$OUT/sb_build.stdout" 2>"$OUT/sb_build.stderr"; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: B0 could not build compiler/statebuf.dust" >&2
+    sed 's/^/  /' "$OUT/sb_build.stderr" >&2 || true
+    fail=$((fail + 1))
+fi
+
+if [ -x "$OUT/statebuf" ] && [ -f "$OUT/statebuf.c" ]; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: missing statebuf executable or retained C" >&2
+    fail=$((fail + 1))
+fi
+
+set +e
+"$OUT/statebuf" >"$OUT/sb_run.stdout" 2>"$OUT/sb_run.stderr"
+sb_rc=$?
+set -e
+printf '11\n3\n7\n' >"$OUT/sb.expected"
+if [ "$sb_rc" -eq 0 ] && cmp -s "$OUT/sb.expected" "$OUT/sb_run.stdout"; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: statebuf run mismatch (rc $sb_rc)" >&2
+    sed 's/^/  /' "$OUT/sb_run.stdout" >&2 || true
+    fail=$((fail + 1))
+fi
+
 if [ "$fail" -ne 0 ]; then
     echo "Bootstrap/B1 suite: $fail failed, $pass passed" >&2
     exit 1

@@ -694,3 +694,21 @@ Dates use ISO-8601. Newest binding decisions at the top.
 - Consequences: `effect Name;` round-trips through parse/format and builds
   alongside normal code, but has **no runtime or type-system meaning**. Effect
   rows, checking, non-forgeability, handlers and mocks remain future tasks.
+
+---
+
+## 2026-12-02 — D-S02-2: State-buffer result threading (S19-T03c5c1)
+
+- **Decision:** implement multi-value returns for the Dust-written checker as a
+  `Buf` call-frame with fixed little-endian u32 slots, threaded by `own Buf`
+  parameters/returns, rather than adding tuples/out-params now.
+- **Alternatives rejected:** tuples/multi-return (needs new syntax + checker +
+  HIR/DIR + codegen first); out-params (`var` refs, needs reference-typed
+  parameters); global mutable state (breaks ownership/reentrancy).
+- **Status:** final for the bootstrap frontier; revisit tuples after
+  self-hosting.
+- **Evidence:** `compiler/statebuf.dust` builds under B0 and prints
+  `11\n3\n7\n`; `tests/bootstrap/run.sh` covers it (B1 80 -> 83);
+  `make CC=cc test` 18/18.
+- **Supersedes:** nothing. Complements D-S02-1 (zero-Rust reset) and confirms
+  S06 ownership/regions is a satisfied dependency, not a blocker.

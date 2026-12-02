@@ -1201,7 +1201,7 @@ shared fixtures. B3/MH not started. See `docs/design/bootstrap-subset.md` and
   runtime; positive and negative fixtures are byte-exact against C reference
   dumps. No stage1/2/3 or MH claim until S19-T04/T05 complete.
 - Verify: `make CC=cc test TEST_FILTER=bootstrap` plus focused fixtures.
-- Status: [~] IN_PROGRESS (2026-12-02; parser S19-T03c5b now VERIFIED)
+- Status: [~] IN_PROGRESS (2026-12-02; parser S19-T03c5b and result-threading mechanism S19-T03c5c1 now VERIFIED)
 
 #### S19-T03c5a — AST record arena + encoder/decoder in Dust
 - Depends on: S19-T03c5 parent
@@ -1244,16 +1244,28 @@ shared fixtures. B3/MH not started. See `docs/design/bootstrap-subset.md` and
 - Verify: `make CC=cc test TEST_FILTER=bootstrap` + full `make CC=cc test`.
 - Status: [V] (2026-12-02) — B1 77 -> 80; full 18/18.
 
+#### S19-T03c5c1 — State-buffer result-threading mechanism (prerequisite)
+- Depends on: S19-T03c5c0
+- Files: `compiler/statebuf.dust`, `tests/bootstrap/run.sh`,
+  `docs/design/state-buffer-convention.md`, `DECISIONS.md`
+- Acceptance: recursive compiler functions can return (cursor, type, value-id)
+  without tuples/out-params by writing fixed little-endian u32 slots into an
+  `own Buf` call frame; `put_u32`/`get_u32` round-trip exactly.
+- Verify: `make CC=cc test TEST_FILTER=bootstrap`.
+- Status: [V] (2026-12-02) — `compiler/statebuf.dust` builds under B0 and
+  prints `11\n3\n7\n` for `check_expr(10,3,7)`; B1 80 -> 83; full 18/18.
+
 #### S19-T03c5c — Bounded namespace/type gate + DIR-record emitter in Dust
-- Depends on: S19-T03c5b
+- Depends on: S19-T03c5b, S19-T03c5c1
 - Files: `compiler/checker_stored.dust`, `compiler/dir_stored.dust`,
   `tests/bootstrap/*`
 - Acceptance: scalar/control-flow subset resolves names, rejects type errors
   with stable codes, and emits DIR records whose verified dump matches the C
   seed for shared fixtures; verifier failures are explicit.
 - Verify: `make CC=cc test TEST_FILTER=bootstrap` plus C DIR diff.
-- Status: [ ] TODO — `buf_set` (S19-T03c5c0) removed the byte-table gap; the
-  remaining decision is result threading (tuples/multi-return vs. state-buffer).
+- Status: [ ] TODO — result threading is now decided and verified via the
+  state-buffer call-frame convention (S19-T03c5c1); next implement
+  `checker_stored.dust` + `dir_stored.dust` on that frame and diff DIR vs C.
 
 ### S19-T04 — Stage1→stage2→stage3
 - Depends on: S19-T03 (incl. S19-T03c5)

@@ -41,6 +41,8 @@ for doc in README.md QUICKSTART.md SPEC.md STATUS.md DECISIONS.md TODO.md \
     CHANGELOG.md VERSION; do
     if [ -f "$ROOT/$doc" ]; then
         install -m 0644 "$ROOT/$doc" "$DESTDIR$DOCDIR/$doc"
+    elif [ -f "$ROOT/docs/$doc" ]; then
+        install -m 0644 "$ROOT/docs/$doc" "$DESTDIR$DOCDIR/$doc"
     fi
 done
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.1.1-alpha — 2026-12-02
+
+- **Version bump.** `VERSION` is now `0.1.1-alpha`; the C11 seed embeds it at
+  build time so `build/dustc-bootstrap --version` reports `0.1.1-alpha`.
+- **S19-T03c5c1 state-buffer result-threading mechanism (VERIFIED).** Added
+  `compiler/statebuf.dust`: an `own Buf` call frame with little-endian u32
+  slots proves recursive checker functions can return (cursor, type, value-id)
+  without tuples/out-params. `tests/bootstrap/run.sh` checks build + byte-exact
+  output `11\n3\n7\n`; B1 80 -> 83.
+- **Design decision documented.** `docs/design/state-buffer-convention.md` and
+  `DECISIONS.md` D-S02-2 record the state-buffer choice and rejected
+  alternatives.
+- **Documentation reorganization.** Internal/project Markdown documents moved
+  into `docs/`; `README.md` remains the root entry point.
+- Test totals: `make CC=cc test` **18/18 suites**; unit 156, CLI 130, E2E 181,
+  fuzz 101, **B1 83**, core/alloc/freestanding/std/cross PASS;
+  `check-independence` PASS.
+
 ## v0.1.0-alpha — 2026-12-02
 
 - **Repository release version.** Added `VERSION` as the single `0.1.0-alpha`
