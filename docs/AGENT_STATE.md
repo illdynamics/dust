@@ -1,6 +1,6 @@
 # Agent State
 
-Updated: 2026-12-02 (session 10, release `v0.1.1-alpha`: bounded S19-T03c5c
+Updated: 2026-12-02 (session 10, release `v0.1.2-alpha`: bounded S19-T03c5c
 slice landed — Dust-written checker + DIR emitter; B1 83 -> 95).
 
 ## Dashboard

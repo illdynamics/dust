@@ -3,7 +3,7 @@ CC ?= cc
 BUILD_DIR ?= build
 VERSION := $(strip $(shell cat VERSION 2>/dev/null))
 ifeq ($(VERSION),)
-VERSION := 0.1.1-alpha
+VERSION := 0.1.2-alpha
 endif
 CPPFLAGS ?= -I bootstrap/c11/include
 CPPFLAGS += -DDUST_VERSION='"$(VERSION)"'

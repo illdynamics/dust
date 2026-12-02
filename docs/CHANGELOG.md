@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.2-alpha — 2026-12-02
+
+- **Version bump.** `VERSION` is now `0.1.2-alpha`; the C11 seed embeds it at
+  build time so `build/dustc-bootstrap --version` reports `0.1.2-alpha`.
+- **Release workflow.** The `Build installable release` workflow builds the
+  installable tarball on `v*` tags and attaches it to the GitHub release;
+  pushing `v0.1.2-alpha` triggers the release build.
+- Includes the S19-T03c5c bounded Dust checker + DIR emitter merged from
+  `feature/v0.1.1-alpha` (B1 95).
+
 ## v0.1.1-alpha — 2026-12-02
 
 - **Version bump.** `VERSION` is now `0.1.1-alpha`; the C11 seed embeds it at

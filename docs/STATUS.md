@@ -1,7 +1,7 @@
 # Dust Status Matrix
 
 Legend: **implemented** (code + passing tests), **partial**, **designed**,
-**experimental**, **deferred**, **unsupported**. Release: **v0.1.1-alpha**. Last
+**experimental**, **deferred**, **unsupported**. Release: **v0.1.2-alpha**. Last
 verified: 2026-12-02.
 
 Milestones: **M0 verified**, **M1 verified**, **M2 partial**, **M3 verified for
