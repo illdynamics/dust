@@ -1,0 +1,546 @@
+module checker_stored;
+
+// S19-T03c5c (bounded slice) — Dust-written namespace/type gate.
+//
+// Reads a source file through fs_read, lexes a bounded scalar subset with the
+// shared lexer_common primitives, and runs a recursive-descent name/type gate
+// over:
+//
+//   fn main() -> i32 { <stmt>* }
+//   stmt := let/var x: i32 = <expr>; | return <expr>;
+//   expr := i32 literals, true/false, identifiers, + - * / %, grouping
+//
+// On success it prints nothing (matching the C seed's `check`) and exits 0.
+// On a semantic error it prints `error=`, `code=E....`, and `offset=` in the
+// same stable-code contract as the other Dust compiler passes, then exits 5.
+//
+// Bounded limitation (honest): only `i32` and `bool` are type-checked here;
+// `u32`/`i64`/`u64`/`str`/slices/aggregates/control-flow are outside this
+// slice and are rejected as unknown-type if used in a binding or return type.
+
+import lexer_common;
+
+const T_EOF: u32 = 0;
+const T_IDENT: u32 = 1;
+const T_INT: u32 = 2;
+const T_FALSE: u32 = 17;
+const T_TRUE: u32 = 33;
+const T_FN: u32 = 18;
+const T_LET: u32 = 24;
+const T_VAR: u32 = 37;
+const T_RETURN: u32 = 30;
+const T_LPAREN: u32 = 39;
+const T_RPAREN: u32 = 40;
+const T_LBRACE: u32 = 41;
+const T_RBRACE: u32 = 42;
+const T_SEMICOLON: u32 = 46;
+const T_COLON: u32 = 47;
+const T_ARROW: u32 = 52;
+const T_PLUS: u32 = 58;
+const T_MINUS: u32 = 59;
+const T_STAR: u32 = 60;
+const T_SLASH: u32 = 61;
+const T_PERCENT: u32 = 62;
+const T_EQ: u32 = 68;
+
+const TYPE_I32: u32 = 1;
+const TYPE_BOOL: u32 = 3;
+const TYPE_UNKNOWN: u32 = 255;
+
+// State-buffer slots (little-endian u32, see statebuf.dust).
+const R0: u32 = 0;      // next token index after the parsed region
+const R1: u32 = 4;      // resulting type code
+const R2: u32 = 8;      // integer literal value (for the DIR emitter)
+const COUNT: u32 = 12;  // local symbol count
+const ERR: u32 = 16;    // non-zero when a diagnostic has been printed
+const RTYPE: u32 = 20;  // enclosing function return type
+const SYMBASE: u32 = 24; // local records: name_start, name_end, type (12 bytes)
+
+fn put_u32(b: own Buf, off: u32, v: u32) -> Buf {
+    var out: Buf = b;
+    out = buf_set(out, off as usize, (v & 255) as u8);
+    out = buf_set(out, (off + 1) as usize, ((v >> 8) & 255) as u8);
+    out = buf_set(out, (off + 2) as usize, ((v >> 16) & 255) as u8);
+    out = buf_set(out, (off + 3) as usize, ((v >> 24) & 255) as u8);
+    return out;
+}
+
+fn get_u32(b: Buf, off: u32) -> u32 {
+    let b0: u32 = lexer_common.read_u8(b, off as usize);
+    let b1: u32 = lexer_common.read_u8(b, (off + 1) as usize);
+    let b2: u32 = lexer_common.read_u8(b, (off + 2) as usize);
+    let b3: u32 = lexer_common.read_u8(b, (off + 3) as usize);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+// --- token record accessors -------------------------------------------------
+fn kind(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u8(t, (i * 16) as usize);
+}
+fn tstart(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u32(t, (i * 16 + 4) as usize);
+}
+fn tend(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u32(t, (i * 16 + 8) as usize);
+}
+fn taux(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u32(t, (i * 16 + 12) as usize);
+}
+
+// --- name helpers -----------------------------------------------------------
+fn bytes_eq(src: Buf, a: u32, b: u32, s: u32, e: u32) -> bool {
+    if b - a != e - s {
+        return false;
+    }
+    var i: u32 = 0;
+    while i < b - a {
+        if buf_get(src, (a + i) as usize) != buf_get(src, (s + i) as usize) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn name_is_i32(src: Buf, s: u32, e: u32) -> bool {
+    return e - s == 3 &&
+        buf_get(src, s as usize) == 105 &&
+        buf_get(src, (s + 1) as usize) == 51 &&
+        buf_get(src, (s + 2) as usize) == 50;
+}
+
+fn name_is_bool(src: Buf, s: u32, e: u32) -> bool {
+    return e - s == 4 &&
+        buf_get(src, s as usize) == 98 &&
+        buf_get(src, (s + 1) as usize) == 111 &&
+        buf_get(src, (s + 2) as usize) == 111 &&
+        buf_get(src, (s + 3) as usize) == 108;
+}
+
+fn type_of_name(src: Buf, s: u32, e: u32) -> u32 {
+    if name_is_i32(src, s, e) {
+        return TYPE_I32;
+    }
+    if name_is_bool(src, s, e) {
+        return TYPE_BOOL;
+    }
+    return TYPE_UNKNOWN;
+}
+
+// --- symbol table (locals) --------------------------------------------------
+fn st_lookup(st: Buf, src: Buf, s: u32, e: u32) -> u32 {
+    let n: u32 = get_u32(st, COUNT);
+    var i: u32 = 0;
+    while i < n {
+        let base: u32 = SYMBASE + i * 12;
+        let ns: u32 = get_u32(st, base);
+        let ne: u32 = get_u32(st, base + 4);
+        let ty: u32 = get_u32(st, base + 8);
+        if bytes_eq(src, ns, ne, s, e) {
+            return ty;
+        }
+        i += 1;
+    }
+    return TYPE_UNKNOWN;
+}
+
+fn st_has(st: Buf, src: Buf, s: u32, e: u32) -> bool {
+    return st_lookup(st, src, s, e) != TYPE_UNKNOWN;
+}
+
+fn st_add(st: own Buf, s: u32, e: u32, ty: u32) -> Buf {
+    let n: u32 = get_u32(st, COUNT);
+    let base: u32 = SYMBASE + n * 12;
+    var out: Buf = st;
+    out = put_u32(out, base, s);
+    out = put_u32(out, base + 4, e);
+    out = put_u32(out, base + 8, ty);
+    out = put_u32(out, COUNT, n + 1);
+    return out;
+}
+
+// --- diagnostics ------------------------------------------------------------
+fn ck_err(st: own Buf, kind: str, code: str, offset: u32) -> Buf {
+    print_str("error=");
+    print_str(kind);
+    print_str("\n");
+    print_str("code=");
+    print_str(code);
+    print_str("\n");
+    print_str("offset=");
+    print_u32(offset);
+    print_str("\n");
+    return put_u32(st, ERR, 1);
+}
+
+// --- expression parser ------------------------------------------------------
+fn parse_primary(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    let k: u32 = kind(t, pos);
+    if k == T_INT {
+        let v: u32 = taux(t, pos) & 268435455;
+        var out: Buf = st;
+        out = put_u32(out, R2, v);
+        out = put_u32(out, R1, TYPE_I32);
+        out = put_u32(out, R0, pos + 1);
+        return out;
+    }
+    if k == T_TRUE || k == T_FALSE {
+        var out: Buf = st;
+        out = put_u32(out, R1, TYPE_BOOL);
+        out = put_u32(out, R0, pos + 1);
+        return out;
+    }
+    if k == T_IDENT {
+        let s: u32 = tstart(t, pos);
+        let e: u32 = tend(t, pos);
+        let ty: u32 = st_lookup(st, src, s, e);
+        if ty == TYPE_UNKNOWN {
+            return ck_err(st, "err_undefined_name", "E3005", s);
+        }
+        var out: Buf = st;
+        out = put_u32(out, R1, ty);
+        out = put_u32(out, R0, pos + 1);
+        return out;
+    }
+    if k == T_LPAREN {
+        var out: Buf = parse_add(st, t, src, pos + 1);
+        if get_u32(out, ERR) != 0 {
+            return out;
+        }
+        let next: u32 = get_u32(out, R0);
+        if kind(t, next) != T_RPAREN {
+            return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, next));
+        }
+        out = put_u32(out, R0, next + 1);
+        return out;
+    }
+    return ck_err(st, "err_unexpected_expr", "E2002", tstart(t, pos));
+}
+
+fn parse_mul(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = parse_primary(st, t, src, pos);
+    var lty: u32 = get_u32(out, R1);
+    var next: u32 = get_u32(out, R0);
+    var done: bool = false;
+    while !done {
+        let k: u32 = kind(t, next);
+        if k == T_STAR || k == T_SLASH || k == T_PERCENT {
+            out = parse_primary(out, t, src, next + 1);
+            if get_u32(out, ERR) != 0 {
+                done = true;
+            } else {
+                let rty: u32 = get_u32(out, R1);
+                if lty != TYPE_I32 || rty != TYPE_I32 {
+                    out = ck_err(out, "err_bad_operator", "E3007", tstart(t, next));
+                }
+                out = put_u32(out, R1, TYPE_I32);
+                lty = TYPE_I32;
+                next = get_u32(out, R0);
+            }
+        } else {
+            done = true;
+        }
+    }
+    out = put_u32(out, R0, next);
+    return out;
+}
+
+fn parse_add(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = parse_mul(st, t, src, pos);
+    var lty: u32 = get_u32(out, R1);
+    var next: u32 = get_u32(out, R0);
+    var done: bool = false;
+    while !done {
+        let k: u32 = kind(t, next);
+        if k == T_PLUS || k == T_MINUS {
+            out = parse_mul(out, t, src, next + 1);
+            if get_u32(out, ERR) != 0 {
+                done = true;
+            } else {
+                let rty: u32 = get_u32(out, R1);
+                if lty != TYPE_I32 || rty != TYPE_I32 {
+                    out = ck_err(out, "err_bad_operator", "E3007", tstart(t, next));
+                }
+                out = put_u32(out, R1, TYPE_I32);
+                lty = TYPE_I32;
+                next = get_u32(out, R0);
+            }
+        } else {
+            done = true;
+        }
+    }
+    out = put_u32(out, R0, next);
+    return out;
+}
+
+// --- statements -------------------------------------------------------------
+fn parse_let(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = st;
+    let name_pos: u32 = pos + 1;
+    if kind(t, name_pos) != T_IDENT {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, name_pos));
+    }
+    if kind(t, name_pos + 1) != T_COLON {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, name_pos + 1));
+    }
+    let type_pos: u32 = name_pos + 2;
+    if kind(t, type_pos) != T_IDENT {
+        return ck_err(out, "err_unknown_type", "E3002", tstart(t, type_pos));
+    }
+    let ty: u32 = type_of_name(src, tstart(t, type_pos), tend(t, type_pos));
+    if ty == TYPE_UNKNOWN {
+        return ck_err(out, "err_unknown_type", "E3002", tstart(t, type_pos));
+    }
+    if kind(t, type_pos + 1) != T_EQ {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, type_pos + 1));
+    }
+
+    let s: u32 = tstart(t, name_pos);
+    let e: u32 = tend(t, name_pos);
+    if st_has(out, src, s, e) {
+        return ck_err(out, "err_duplicate_local", "E3004", s);
+    }
+
+    out = parse_add(out, t, src, type_pos + 2);
+    if get_u32(out, ERR) != 0 {
+        return out;
+    }
+    let next: u32 = get_u32(out, R0);
+    if kind(t, next) != T_SEMICOLON {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, next));
+    }
+    let expr_ty: u32 = get_u32(out, R1);
+    if expr_ty != ty {
+        return ck_err(out, "err_type_mismatch", "E3006", tstart(t, type_pos + 2));
+    }
+
+    out = st_add(out, s, e, ty);
+    out = put_u32(out, R0, next + 1);
+    return out;
+}
+
+fn parse_return(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = parse_add(st, t, src, pos + 1);
+    if get_u32(out, ERR) != 0 {
+        return out;
+    }
+    let next: u32 = get_u32(out, R0);
+    if kind(t, next) != T_SEMICOLON {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, next));
+    }
+    let expr_ty: u32 = get_u32(out, R1);
+    let rty: u32 = get_u32(out, RTYPE);
+    if expr_ty != rty {
+        return ck_err(out, "err_return_type", "E3012", tstart(t, pos + 1));
+    }
+    out = put_u32(out, R0, next + 1);
+    return out;
+}
+
+fn parse_body(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    var out: Buf = st;
+    var next: u32 = pos;
+    var done: bool = false;
+    while !done {
+        if get_u32(out, ERR) != 0 {
+            done = true;
+        } else {
+            let k: u32 = kind(t, next);
+            if k == T_RBRACE || k == T_EOF {
+                done = true;
+            } else if k == T_LET || k == T_VAR {
+                out = parse_let(out, t, src, next);
+                next = get_u32(out, R0);
+            } else if k == T_RETURN {
+                out = parse_return(out, t, src, next);
+                next = get_u32(out, R0);
+            } else {
+                out = ck_err(out, "err_bad_item", "E2004", tstart(t, next));
+                done = true;
+            }
+        }
+    }
+    out = put_u32(out, R0, next);
+    return out;
+}
+
+fn parse_fn(st: own Buf, t: Buf, src: Buf, pos: u32) -> Buf {
+    if get_u32(st, ERR) != 0 {
+        return st;
+    }
+    var out: Buf = st;
+    if kind(t, pos) != T_FN {
+        return ck_err(out, "err_bad_item", "E2004", tstart(t, pos));
+    }
+    if kind(t, pos + 1) != T_IDENT {
+        return ck_err(out, "err_bad_item", "E2004", tstart(t, pos + 1));
+    }
+    if kind(t, pos + 2) != T_LPAREN {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, pos + 2));
+    }
+    if kind(t, pos + 3) != T_RPAREN {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, pos + 3));
+    }
+    if kind(t, pos + 4) != T_ARROW {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, pos + 4));
+    }
+    let type_pos: u32 = pos + 5;
+    if kind(t, type_pos) != T_IDENT {
+        return ck_err(out, "err_unknown_type", "E3002", tstart(t, type_pos));
+    }
+    let rty: u32 = type_of_name(src, tstart(t, type_pos), tend(t, type_pos));
+    if rty == TYPE_UNKNOWN {
+        return ck_err(out, "err_unknown_type", "E3002", tstart(t, type_pos));
+    }
+    if kind(t, type_pos + 1) != T_LBRACE {
+        return ck_err(out, "err_unexpected_expr", "E2002", tstart(t, type_pos + 1));
+    }
+    out = put_u32(out, RTYPE, rty);
+    out = parse_body(out, t, src, type_pos + 2);
+    if get_u32(out, ERR) != 0 {
+        return out;
+    }
+    let close: u32 = get_u32(out, R0);
+    if kind(t, close) != T_RBRACE {
+        return ck_err(out, "err_unterm_block", "E2001", tstart(t, close));
+    }
+    if kind(t, close + 1) != T_EOF {
+        return ck_err(out, "err_bad_item", "E2004", tstart(t, close + 1));
+    }
+    out = put_u32(out, R0, close + 1);
+    return out;
+}
+
+// --- lexer ------------------------------------------------------------------
+fn lex(src: Buf, n: u32) -> Buf {
+    var tokens: Buf = buf_new();
+    var i: u32 = 0;
+    while i < n {
+        let c: u32 = lexer_common.at(src, n, i);
+        if c == 0 {
+            buf_free(tokens);
+            return buf_new();
+        }
+        if lexer_common.is_space(c) {
+            i += 1;
+            continue;
+        }
+        if c == 47 && lexer_common.at(src, n, i + 1) == 47 {
+            i += 2;
+            while i < n && lexer_common.at(src, n, i) != 10 && lexer_common.at(src, n, i) != 13 {
+                i += 1;
+            }
+            continue;
+        }
+        if c == 47 && lexer_common.at(src, n, i + 1) == 42 {
+            var depth: u32 = 1;
+            i += 2;
+            while i < n && depth > 0 {
+                let d: u32 = lexer_common.at(src, n, i);
+                if d == 47 && lexer_common.at(src, n, i + 1) == 42 {
+                    depth += 1;
+                    i += 2;
+                } else if d == 42 && lexer_common.at(src, n, i + 1) == 47 {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if lexer_common.is_ident_start(c) {
+            let start: u32 = i;
+            i += 1;
+            while i < n && lexer_common.is_ident_continue(lexer_common.at(src, n, i)) {
+                i += 1;
+            }
+            var kk: u32 = lexer_common.keyword_kind(src, start, i);
+            if i - start == 1 && c == 95 {
+                kk = 57;
+            }
+            tokens = lexer_common.push_record(tokens, kk, start, i, 0);
+            continue;
+        }
+        if lexer_common.is_digit(c) {
+            let start: u32 = i;
+            i = lexer_common.scan_number(src, n, i);
+            let radix: u32 = lexer_common.number_radix(src, n, start);
+            let aux: u32 = lexer_common.decode_aux(src, n, start, i, radix);
+            tokens = lexer_common.push_record(tokens, 2, start, i, aux);
+            continue;
+        }
+        let c1: u32 = lexer_common.at(src, n, i + 1);
+        if c == 40 { tokens = lexer_common.push_record(tokens, 39, i, i + 1, 0); i += 1; }
+        else if c == 41 { tokens = lexer_common.push_record(tokens, 40, i, i + 1, 0); i += 1; }
+        else if c == 123 { tokens = lexer_common.push_record(tokens, 41, i, i + 1, 0); i += 1; }
+        else if c == 125 { tokens = lexer_common.push_record(tokens, 42, i, i + 1, 0); i += 1; }
+        else if c == 59 { tokens = lexer_common.push_record(tokens, 46, i, i + 1, 0); i += 1; }
+        else if c == 58 { tokens = lexer_common.push_record(tokens, 47, i, i + 1, 0); i += 1; }
+        else if c == 45 {
+            if c1 == 62 { tokens = lexer_common.push_record(tokens, 52, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 59, i, i + 1, 0); i += 1; }
+        }
+        else if c == 43 { tokens = lexer_common.push_record(tokens, 58, i, i + 1, 0); i += 1; }
+        else if c == 42 { tokens = lexer_common.push_record(tokens, 60, i, i + 1, 0); i += 1; }
+        else if c == 47 { tokens = lexer_common.push_record(tokens, 61, i, i + 1, 0); i += 1; }
+        else if c == 37 { tokens = lexer_common.push_record(tokens, 62, i, i + 1, 0); i += 1; }
+        else if c == 61 { tokens = lexer_common.push_record(tokens, 68, i, i + 1, 0); i += 1; }
+        else {
+            buf_free(tokens);
+            return buf_new();
+        }
+    }
+    tokens = lexer_common.push_record(tokens, 0, n, n, 0);
+    return tokens;
+}
+
+fn main() -> i32 {
+    let fs: FsCap = cap_fs();
+    let args: ArgsCap = cap_args();
+    var path: str = "tests/bootstrap/checker_input.dust";
+    if args_count(args) > 1 {
+        path = args_str(args, 1);
+    }
+    let src: Buf = fs_read(fs, path);
+    if buf_is_err(src) {
+        print_str("error=err_io\n");
+        return 2;
+    }
+    let n: u32 = buf_len(src) as u32;
+    let tokens: Buf = lex(src, n);
+    if buf_len(tokens) == 0 {
+        buf_free(src);
+        return lexer_common.fail("err_unexpected_char", "E1001", 0, 4);
+    }
+
+    var st: Buf = buf_new();
+    st = put_u32(st, COUNT, 0);
+    st = put_u32(st, ERR, 0);
+    st = put_u32(st, RTYPE, 0);
+    st = parse_fn(st, tokens, src, 0);
+
+    let failed: u32 = get_u32(st, ERR);
+    buf_free(tokens);
+    buf_free(src);
+    buf_free(st);
+    if failed != 0 {
+        return 5;
+    }
+    return 0;
+}

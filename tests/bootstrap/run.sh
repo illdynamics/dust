@@ -648,6 +648,115 @@ else
     fail=$((fail + 1))
 fi
 
+
+# S19-T03c5c: Dust-written bounded namespace/type gate (checker_stored.dust).
+if "$BIN" build "$ROOT/compiler/checker_stored.dust" -o "$OUT/checker_stored" >"$OUT/chk_build.stdout" 2>"$OUT/chk_build.stderr"; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: B0 could not build compiler/checker_stored.dust" >&2
+    sed 's/^/  /' "$OUT/chk_build.stderr" >&2 || true
+    fail=$((fail + 1))
+fi
+
+if [ -x "$OUT/checker_stored" ] && [ -f "$OUT/checker_stored.c" ]; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: missing checker_stored executable or retained C" >&2
+    fail=$((fail + 1))
+fi
+
+set +e
+"$OUT/checker_stored" >"$OUT/chk_pos.stdout" 2>"$OUT/chk_pos.stderr"
+chk_pos_rc=$?
+set -e
+if [ "$chk_pos_rc" -eq 0 ] && [ ! -s "$OUT/chk_pos.stdout" ]; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: checker_stored positive run failed (rc $chk_pos_rc)" >&2
+    sed 's/^/  /' "$OUT/chk_pos.stdout" >&2 || true
+    fail=$((fail + 1))
+fi
+
+printf 'fn main() -> i32 {\n    return x;\n}\n' >"$OUT/chk_undef.dust"
+printf 'fn main() -> i32 {\n    let x: i32 = true;\n    return x;\n}\n' >"$OUT/chk_mismatch.dust"
+printf 'fn main() -> i32 {\n    return true;\n}\n' >"$OUT/chk_return.dust"
+
+checker_error_case() {
+    chk_name=$1
+    chk_file=$2
+    chk_code=$3
+    set +e
+    "$OUT/checker_stored" "$chk_file" >"$OUT/chk_$chk_name.stdout" 2>"$OUT/chk_$chk_name.stderr"
+    chk_rc=$?
+    set -e
+    if [ "$chk_rc" -eq 5 ] \
+        && grep -q "code=$chk_code" "$OUT/chk_$chk_name.stdout" \
+        && grep -q "^offset=[0-9][0-9]*$" "$OUT/chk_$chk_name.stdout"; then
+        pass=$((pass + 1))
+    else
+        echo "BOOTSTRAP FAIL: checker_stored error case '$chk_name' failed (rc $chk_rc, want $chk_code)" >&2
+        sed 's/^/  /' "$OUT/chk_$chk_name.stdout" >&2 || true
+        fail=$((fail + 1))
+    fi
+}
+
+checker_error_case undefined "$OUT/chk_undef.dust" E3005
+checker_error_case mismatch "$OUT/chk_mismatch.dust" E3006
+checker_error_case return "$OUT/chk_return.dust" E3012
+
+# S19-T03c5c: Dust-written DIR-record emitter (dir_stored.dust).
+if "$BIN" build "$ROOT/compiler/dir_stored.dust" -o "$OUT/dir_stored" >"$OUT/dir_build.stdout" 2>"$OUT/dir_build.stderr"; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: B0 could not build compiler/dir_stored.dust" >&2
+    sed 's/^/  /' "$OUT/dir_build.stderr" >&2 || true
+    fail=$((fail + 1))
+fi
+
+if [ -x "$OUT/dir_stored" ] && [ -f "$OUT/dir_stored.c" ]; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: missing dir_stored executable or retained C" >&2
+    fail=$((fail + 1))
+fi
+
+dir_diff_case() {
+    dd_name=$1
+    dd_file=$2
+    "$BIN" dir "$dd_file" >"$OUT/dd_$dd_name.cdir" 2>"$OUT/dd_$dd_name.cdir.err"
+    set +e
+    "$OUT/dir_stored" "$dd_file" >"$OUT/dd_$dd_name.stdout" 2>"$OUT/dd_$dd_name.stderr"
+    dd_rc=$?
+    set -e
+    if [ "$dd_rc" -eq 0 ] && cmp -s "$OUT/dd_$dd_name.cdir" "$OUT/dd_$dd_name.stdout"; then
+        pass=$((pass + 1))
+    else
+        echo "BOOTSTRAP FAIL: dir_stored mismatch for '$dd_name' (rc $dd_rc)" >&2
+        diff -u "$OUT/dd_$dd_name.cdir" "$OUT/dd_$dd_name.stdout" | head -20 >&2 || true
+        fail=$((fail + 1))
+    fi
+}
+
+dir_diff_case input "$ROOT/tests/bootstrap/dir_input.dust"
+
+printf 'fn main() -> i32 {\n    return 42;\n}\n' >"$OUT/dd_return_literal.dust"
+dir_diff_case return_literal "$OUT/dd_return_literal.dust"
+
+printf 'fn main() -> i32 {\n    let x: i32 = 40;\n    let y: i32 = 2;\n    return x;\n}\n' >"$OUT/dd_multi_let.dust"
+dir_diff_case multi_let "$OUT/dd_multi_let.dust"
+
+set +e
+"$OUT/dir_stored" >"$OUT/dd_default.stdout" 2>"$OUT/dd_default.stderr"
+dd_default_rc=$?
+set -e
+if [ "$dd_default_rc" -eq 0 ] && cmp -s "$OUT/dd_input.cdir" "$OUT/dd_default.stdout"; then
+    pass=$((pass + 1))
+else
+    echo "BOOTSTRAP FAIL: dir_stored default-path run failed" >&2
+    sed 's/^/  /' "$OUT/dd_default.stdout" >&2 || true
+    fail=$((fail + 1))
+fi
+
 if [ "$fail" -ne 0 ]; then
     echo "Bootstrap/B1 suite: $fail failed, $pass passed" >&2
     exit 1

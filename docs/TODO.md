@@ -11,10 +11,12 @@ Milestone state (2026-12-02): **M0 VERIFIED**, **M1 VERIFIED**, **M2 PARTIAL**,
 **M3 VERIFIED** (scalar/string/control/array/struct/enum/slice/buffer/FFI
 subset), **M4 PARTIAL**, **M5 VERIFIED for the bootstrap subset** (affine `Buf`,
 linear `Handle`, borrows/regions, drop order, profiles, aarch64 freestanding).
-**S19 IN PROGRESS** (five Dust source utilities + a real Dust parser; B1 80).
+**S19 IN PROGRESS** (Dust utilities + real parser + bounded checker + bounded
+DIR emitter; B1 95).
 **MH/M9 NOT ACHIEVED**.
-Active frontier: S19-T03c5c (Dust-written bounded checker + DIR emitter); the
-just-landed `buf_set` builtin provides random-write byte tables.
+Active frontier: S19-T03c5c (Dust-written checker + DIR emitter). The bounded
+scalar slice landed (`checker_stored.dust`, `dir_stored.dust`); full
+scalar/control-flow parity remains.
 
 ## S00 — Operating contract and repository safety
 
@@ -1263,9 +1265,11 @@ shared fixtures. B3/MH not started. See `docs/design/bootstrap-subset.md` and
   with stable codes, and emits DIR records whose verified dump matches the C
   seed for shared fixtures; verifier failures are explicit.
 - Verify: `make CC=cc test TEST_FILTER=bootstrap` plus C DIR diff.
-- Status: [ ] TODO — result threading is now decided and verified via the
-  state-buffer call-frame convention (S19-T03c5c1); next implement
-  `checker_stored.dust` + `dir_stored.dust` on that frame and diff DIR vs C.
+- Status: [~] IN_PROGRESS (2026-12-02) — bounded scalar slice landed:
+  `checker_stored.dust` resolves names and rejects type errors with stable
+  codes; `dir_stored.dust` emits DIR records byte-identical to the C seed for
+  shared fixtures; B1 83 -> 95. Remaining: control flow, bool/str and binary
+  DIR records, aggregates, and non-`main` functions.
 
 ### S19-T04 — Stage1→stage2→stage3
 - Depends on: S19-T03 (incl. S19-T03c5)
