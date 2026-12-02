@@ -1,0 +1,15 @@
+// line comment with a keyword: fn return
+/* block comment
+   /* nested block */
+   still comment */
+fn scan(x: i32) -> i32 {
+    let a: i32 = 0x2A + 0b1010 + 0o52 + 1_000;
+    let f: f64 = 1.5e-3;
+    let c: char = '\n';
+    let s: str = "a\"b";
+    var y: i32 = x;
+    y += 1; y -= 2; y *= 3; y /= 4; y %= 5;
+    y &= 3; y |= 4; y ^= 5; y <<= 1; y >>= 1;
+    if y == 0 && x != 1 || y <= 2 && y >= 0 { y = -y; }
+    return y;
+}

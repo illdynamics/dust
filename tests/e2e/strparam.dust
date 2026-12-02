@@ -1,0 +1,8 @@
+fn emit(s: str) {
+    print_str(s);
+}
+
+fn main() -> i32 {
+    emit("string through a function\n");
+    return 0;
+}

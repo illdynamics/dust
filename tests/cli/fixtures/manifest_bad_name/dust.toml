@@ -1,0 +1,5 @@
+[package]
+name = "9bad"
+version = "1.0.0"
+[targets]
+main = "src/main.dust"

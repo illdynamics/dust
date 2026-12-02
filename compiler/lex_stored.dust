@@ -1,0 +1,765 @@
+module lex_stored;
+
+// S19-T03c4b — Dust-written stored token lexer (Buf-backed token records).
+//
+// This is the first Dust utility that *stores* tokens rather than only
+// streaming them. It reuses the verified `token_scan` classifier and pushes one
+// fixed 16-byte little-endian record per token into a `Buf` byte arena:
+//
+//     offset 0 : kind   (u8, internal token-kind id)
+//     offset 1 : reserved x3 (zero)
+//     offset 4 : start  (u32 LE, byte offset in source)
+//     offset 8 : end    (u32 LE, exclusive byte offset in source)
+//     offset 12: aux    (u32 LE, reserved for literal payload; 0 for now)
+//
+// Token text is not copied: start..end indexes the source buffer, which stays
+// alive until the dump finishes. Both buffers are explicitly freed. This is a
+// single-owner byte arena with explicit lifetime discipline; it is NOT a
+// generic container and makes no ownership/borrow claim.
+//
+// The dump format matches the C seed's `lex` command with the text column
+// removed:  INDEX:START..END KIND
+// so it can be cross-checked byte-for-byte.
+//
+// Exit codes: 0 ok, 2 read error, 3 token buffer alloc failure, 4 source/token.
+
+// --- token kind ids (must match DUST_TOK_* in bootstrap token.h) ----------
+// 0 EOF, 1 IDENT, 2 INT, 3 FLOAT, 4 STRING, 5 CHAR,
+// 6..38 keywords, 39..57 punctuation, 58..88 operators.
+
+fn is_cont(x: u32) -> bool {
+    return x >= 128 && x <= 191;
+}
+
+fn utf8_width(b: Buf, n: u32, i: u32) -> u32 {
+    let b0: u32 = buf_get(b, i as usize) as u32;
+    if b0 < 128 {
+        return 1;
+    }
+    if b0 >= 194 && b0 <= 223 {
+        if i + 1 >= n {
+            return 0;
+        }
+        if !is_cont(buf_get(b, (i + 1) as usize) as u32) {
+            return 0;
+        }
+        return 2;
+    }
+    if b0 >= 224 && b0 <= 239 {
+        if i + 2 >= n {
+            return 0;
+        }
+        let b1: u32 = buf_get(b, (i + 1) as usize) as u32;
+        let b2: u32 = buf_get(b, (i + 2) as usize) as u32;
+        if !is_cont(b1) || !is_cont(b2) {
+            return 0;
+        }
+        if b0 == 224 && b1 < 160 {
+            return 0;
+        }
+        if b0 == 237 && b1 > 159 {
+            return 0;
+        }
+        return 3;
+    }
+    if b0 >= 240 && b0 <= 244 {
+        if i + 3 >= n {
+            return 0;
+        }
+        let b1: u32 = buf_get(b, (i + 1) as usize) as u32;
+        let b2: u32 = buf_get(b, (i + 2) as usize) as u32;
+        let b3: u32 = buf_get(b, (i + 3) as usize) as u32;
+        if !is_cont(b1) || !is_cont(b2) || !is_cont(b3) {
+            return 0;
+        }
+        if b0 == 240 && b1 < 144 {
+            return 0;
+        }
+        if b0 == 244 && b1 > 143 {
+            return 0;
+        }
+        return 4;
+    }
+    return 0;
+}
+
+fn at(b: Buf, n: u32, i: u32) -> u32 {
+    if i >= n {
+        return 0;
+    }
+    return buf_get(b, i as usize) as u32;
+}
+
+fn is_space(c: u32) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 11;
+}
+
+fn is_digit(c: u32) -> bool {
+    return c >= 48 && c <= 57;
+}
+
+fn is_ident_start(c: u32) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+}
+
+fn is_ident_continue(c: u32) -> bool {
+    return is_ident_start(c) || is_digit(c);
+}
+
+fn eq2(b: Buf, s: u32, a: u32, z: u32) -> bool {
+    return at(b, 1048576, s) == a && at(b, 1048576, s + 1) == z;
+}
+
+fn kw3(b: Buf, s: u32, a: u32, z: u32, y: u32) -> bool {
+    return eq2(b, s, a, z) && at(b, 1048576, s + 2) == y;
+}
+
+fn kw4(b: Buf, s: u32, a: u32, z: u32, y: u32, x: u32) -> bool {
+    return kw3(b, s, a, z, y) && at(b, 1048576, s + 3) == x;
+}
+
+fn kw5(b: Buf, s: u32, a: u32, z: u32, y: u32, x: u32, w: u32) -> bool {
+    return kw4(b, s, a, z, y, x) && at(b, 1048576, s + 4) == w;
+}
+
+fn kw6(b: Buf, s: u32, a: u32, z: u32, y: u32, x: u32, w: u32,
+       v: u32) -> bool {
+    return kw5(b, s, a, z, y, x, w) && at(b, 1048576, s + 5) == v;
+}
+
+fn kw8(b: Buf, s: u32, a: u32, z: u32, y: u32, x: u32, w: u32,
+       v: u32, u: u32, t: u32) -> bool {
+    return kw6(b, s, a, z, y, x, w, v) &&
+           at(b, 1048576, s + 6) == u && at(b, 1048576, s + 7) == t;
+}
+
+fn kw10(b: Buf, s: u32, a: u32, z: u32, y: u32, x: u32, w: u32,
+        v: u32, u: u32, t: u32, r: u32, q: u32) -> bool {
+    return kw8(b, s, a, z, y, x, w, v, u, t) &&
+           at(b, 1048576, s + 8) == r && at(b, 1048576, s + 9) == q;
+}
+
+fn keyword_kind(b: Buf, s: u32, e: u32) -> u32 {
+    let n: u32 = e - s;
+    if n == 2 {
+        if eq2(b, s, 97, 115) { return 6; }
+        if eq2(b, s, 102, 110) { return 18; }
+        if eq2(b, s, 105, 102) { return 20; }
+        if eq2(b, s, 105, 110) { return 23; }
+    } else if n == 3 {
+        if kw3(b, s, 102, 111, 114) { return 19; }
+        if kw3(b, s, 108, 101, 116) { return 24; }
+        if kw3(b, s, 109, 117, 116) { return 28; }
+        if kw3(b, s, 112, 117, 98) { return 29; }
+        if kw3(b, s, 117, 115, 101) { return 36; }
+        if kw3(b, s, 118, 97, 114) { return 37; }
+    } else if n == 4 {
+        if kw4(b, s, 101, 108, 115, 101) { return 13; }
+        if kw4(b, s, 101, 110, 117, 109) { return 14; }
+        if kw4(b, s, 105, 109, 112, 108) { return 21; }
+        if kw4(b, s, 108, 111, 111, 112) { return 25; }
+        if kw4(b, s, 115, 101, 108, 102) { return 31; }
+        if kw4(b, s, 116, 114, 117, 101) { return 33; }
+        if kw4(b, s, 116, 121, 112, 101) { return 34; }
+    } else if n == 5 {
+        if kw5(b, s, 98, 114, 101, 97, 107) { return 7; }
+        if kw5(b, s, 99, 111, 110, 115, 116) { return 9; }
+        if kw5(b, s, 102, 97, 108, 115, 101) { return 17; }
+        if kw5(b, s, 109, 97, 116, 99, 104) { return 26; }
+        if kw5(b, s, 119, 104, 105, 108, 101) { return 38; }
+    } else if n == 6 {
+        if kw6(b, s, 101, 102, 102, 101, 99, 116) { return 12; }
+        if kw6(b, s, 101, 120, 112, 111, 114, 116) { return 15; }
+        if kw6(b, s, 101, 120, 116, 101, 114, 110) { return 16; }
+        if kw6(b, s, 105, 109, 112, 111, 114, 116) { return 22; }
+        if kw6(b, s, 109, 111, 100, 117, 108, 101) { return 27; }
+        if kw6(b, s, 114, 101, 116, 117, 114, 110) { return 30; }
+        if kw6(b, s, 115, 116, 114, 117, 99, 116) { return 32; }
+        if kw6(b, s, 117, 110, 115, 97, 102, 101) { return 35; }
+    } else if n == 8 {
+        if kw8(b, s, 99, 111, 109, 112, 116, 105, 109, 101) { return 10; }
+        if kw8(b, s, 99, 111, 110, 116, 105, 110, 117, 101) { return 11; }
+    } else if n == 10 {
+        if kw10(b, s, 99, 97, 112, 97, 98, 105, 108, 105, 116, 121) {
+            return 8;
+        }
+    }
+    return 1;
+}
+
+// --- kind id -> canonical name (matches C dust_token_kind_name) -----------
+fn kind_name(k: u32) -> str {
+    if k == 0 { return "EOF"; }
+    if k == 1 { return "IDENT"; }
+    if k == 2 { return "INT"; }
+    if k == 3 { return "FLOAT"; }
+    if k == 4 { return "STRING"; }
+    if k == 5 { return "CHAR"; }
+    if k == 6 { return "kw_as"; }
+    if k == 7 { return "kw_break"; }
+    if k == 8 { return "kw_capability"; }
+    if k == 9 { return "kw_const"; }
+    if k == 10 { return "kw_comptime"; }
+    if k == 11 { return "kw_continue"; }
+    if k == 12 { return "kw_effect"; }
+    if k == 13 { return "kw_else"; }
+    if k == 14 { return "kw_enum"; }
+    if k == 15 { return "kw_export"; }
+    if k == 16 { return "kw_extern"; }
+    if k == 17 { return "kw_false"; }
+    if k == 18 { return "kw_fn"; }
+    if k == 19 { return "kw_for"; }
+    if k == 20 { return "kw_if"; }
+    if k == 21 { return "kw_impl"; }
+    if k == 22 { return "kw_import"; }
+    if k == 23 { return "kw_in"; }
+    if k == 24 { return "kw_let"; }
+    if k == 25 { return "kw_loop"; }
+    if k == 26 { return "kw_match"; }
+    if k == 27 { return "kw_module"; }
+    if k == 28 { return "kw_mut"; }
+    if k == 29 { return "kw_pub"; }
+    if k == 30 { return "kw_return"; }
+    if k == 31 { return "kw_self"; }
+    if k == 32 { return "kw_struct"; }
+    if k == 33 { return "kw_true"; }
+    if k == 34 { return "kw_type"; }
+    if k == 35 { return "kw_unsafe"; }
+    if k == 36 { return "kw_use"; }
+    if k == 37 { return "kw_var"; }
+    if k == 38 { return "kw_while"; }
+    if k == 39 { return "LPAREN"; }
+    if k == 40 { return "RPAREN"; }
+    if k == 41 { return "LBRACE"; }
+    if k == 42 { return "RBRACE"; }
+    if k == 43 { return "LBRACKET"; }
+    if k == 44 { return "RBRACKET"; }
+    if k == 45 { return "COMMA"; }
+    if k == 46 { return "SEMICOLON"; }
+    if k == 47 { return "COLON"; }
+    if k == 48 { return "COLONCOLON"; }
+    if k == 49 { return "DOT"; }
+    if k == 50 { return "DOTDOT"; }
+    if k == 51 { return "DOTDOTEQ"; }
+    if k == 52 { return "ARROW"; }
+    if k == 53 { return "FATARROW"; }
+    if k == 54 { return "QUESTION"; }
+    if k == 55 { return "AT"; }
+    if k == 56 { return "HASH"; }
+    if k == 57 { return "UNDERSCORE"; }
+    if k == 58 { return "PLUS"; }
+    if k == 59 { return "MINUS"; }
+    if k == 60 { return "STAR"; }
+    if k == 61 { return "SLASH"; }
+    if k == 62 { return "PERCENT"; }
+    if k == 63 { return "AMP"; }
+    if k == 64 { return "PIPE"; }
+    if k == 65 { return "CARET"; }
+    if k == 66 { return "BANG"; }
+    if k == 67 { return "TILDE"; }
+    if k == 68 { return "EQ"; }
+    if k == 69 { return "EQEQ"; }
+    if k == 70 { return "NE"; }
+    if k == 71 { return "LT"; }
+    if k == 72 { return "LE"; }
+    if k == 73 { return "GT"; }
+    if k == 74 { return "GE"; }
+    if k == 75 { return "SHL"; }
+    if k == 76 { return "SHR"; }
+    if k == 77 { return "ANDAND"; }
+    if k == 78 { return "OROR"; }
+    if k == 79 { return "PLUSEQ"; }
+    if k == 80 { return "MINUSEQ"; }
+    if k == 81 { return "STAREQ"; }
+    if k == 82 { return "SLASHEQ"; }
+    if k == 83 { return "PERCENTEQ"; }
+    if k == 84 { return "AMPEQ"; }
+    if k == 85 { return "PIPEEQ"; }
+    if k == 86 { return "CARETEQ"; }
+    if k == 87 { return "SHLEQ"; }
+    if k == 88 { return "SHREQ"; }
+    return "UNKNOWN";
+}
+
+// --- 16-byte record encode/decode over the byte arena ---------------------
+fn push_u8(b: own Buf, v: u32) -> Buf {
+    return buf_push(b, (v & 255) as u8);
+}
+
+fn push_u32(b: own Buf, v: u32) -> Buf {
+    var out: Buf = b;
+    out = push_u8(out, v & 255);
+    out = push_u8(out, (v >> 8) & 255);
+    out = push_u8(out, (v >> 16) & 255);
+    out = push_u8(out, (v >> 24) & 255);
+    return out;
+}
+
+fn push_record(b: own Buf, kind: u32, start: u32, end: u32, aux: u32) -> Buf {
+    var out: Buf = b;
+    out = push_u8(out, kind);
+    out = push_u8(out, 0);
+    out = push_u8(out, 0);
+    out = push_u8(out, 0);
+    out = push_u32(out, start);
+    out = push_u32(out, end);
+    out = push_u32(out, aux);
+    return out;
+}
+
+fn read_u32(b: Buf, off: usize) -> u32 {
+    let b0: u32 = buf_get(b, off) as u32;
+    let b1: u32 = buf_get(b, off + 1) as u32;
+    let b2: u32 = buf_get(b, off + 2) as u32;
+    let b3: u32 = buf_get(b, off + 3) as u32;
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+fn read_u8(b: Buf, off: usize) -> u32 {
+    return buf_get(b, off) as u32;
+}
+
+// Structured lexer diagnostic record. Stable codes match the C seed's
+// diagnostic contract (E0xxx source, E1xxx lexer). Emits:
+//     error=<kind>
+//     code=<E....>
+//     offset=<byte offset>
+fn fail(kind: str, stable: str, offset: u32, exit_code: i32) -> i32 {
+    print_str("error=");
+    print_str(kind);
+    print_str("\n");
+    print_str("code=");
+    print_str(stable);
+    print_str("\n");
+    print_str("offset=");
+    print_u32(offset);
+    print_str("\n");
+    return exit_code;
+}
+
+fn is_hex(c: u32) -> bool {
+    return is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+fn digit_val(c: u32) -> u32 {
+    if c >= 48 && c <= 57 { return c - 48; }
+    if c >= 65 && c <= 70 { return c - 55; }
+    if c >= 97 && c <= 102 { return c - 87; }
+    return 255;
+}
+
+// Radix of a numeric literal by inspecting its prefix (10 if none).
+fn number_radix(b: Buf, n: u32, start: u32) -> u32 {
+    let c0: u32 = at(b, n, start);
+    let c1: u32 = at(b, n, start + 1);
+    if c0 == 48 && (c1 == 120 || c1 == 88) { return 16; }
+    if c0 == 48 && (c1 == 98 || c1 == 66) { return 2; }
+    if c0 == 48 && (c1 == 111 || c1 == 79) { return 8; }
+    return 10;
+}
+
+// Decode an integer literal into the 32-bit record `aux` field.
+// Layout: bit30 = overflow, bits 28..29 = radix code (0=10,1=16,2=2,3=8),
+// bits 0..27 = value. Values >= 2^28 are flagged overflow with value 0; exact
+// wide payloads (u64) are a later task and are not claimed here.
+fn decode_aux(b: Buf, n: u32, start: u32, end: u32, radix: u32) -> u32 {
+    var i: u32 = start;
+    var v: u32 = 0;
+    var ovf: bool = false;
+    if radix != 10 {
+        i += 2;
+    }
+    while i < end {
+        let c: u32 = at(b, n, i);
+        if c != 95 {
+            let d: u32 = digit_val(c);
+            if d < radix {
+                if !ovf {
+                    if v > (268435455 - d) / radix {
+                        ovf = true;
+                        v = 0;
+                    } else {
+                        v = v * radix + d;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    var code: u32 = 0;
+    if radix == 16 {
+        code = 1;
+    } else if radix == 2 {
+        code = 2;
+    } else if radix == 8 {
+        code = 3;
+    }
+    var aux: u32 = (code << 28) | (v & 268435455);
+    if ovf {
+        aux = aux | 1073741824;
+    }
+    return aux;
+}
+
+fn scan_number(b: Buf, n: u32, start: u32) -> u32 {
+    var i: u32 = start;
+    let c0: u32 = at(b, n, i);
+    let c1: u32 = at(b, n, i + 1);
+    var radix: u32 = 10;
+    var prefixed: bool = false;
+    if c0 == 48 && (c1 == 120 || c1 == 88) {
+        radix = 16;
+        prefixed = true;
+        i += 2;
+    } else if c0 == 48 && (c1 == 98 || c1 == 66) {
+        radix = 2;
+        prefixed = true;
+        i += 2;
+    } else if c0 == 48 && (c1 == 111 || c1 == 79) {
+        radix = 8;
+        prefixed = true;
+        i += 2;
+    }
+    if prefixed {
+        while i < n {
+            let c: u32 = at(b, n, i);
+            if c == 95 {
+                i += 1;
+            } else if radix == 16 && is_hex(c) {
+                i += 1;
+            } else if radix == 2 && (c == 48 || c == 49) {
+                i += 1;
+            } else if radix == 8 && c >= 48 && c <= 55 {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        return i;
+    }
+    while i < n && (is_digit(at(b, n, i)) || at(b, n, i) == 95) {
+        i += 1;
+    }
+    if at(b, n, i) == 46 && at(b, n, i + 1) != 46 {
+        i += 1;
+        while i < n && (is_digit(at(b, n, i)) || at(b, n, i) == 95) {
+            i += 1;
+        }
+    }
+    if at(b, n, i) == 101 || at(b, n, i) == 69 {
+        i += 1;
+        if at(b, n, i) == 43 || at(b, n, i) == 45 {
+            i += 1;
+        }
+        while i < n && (is_digit(at(b, n, i)) || at(b, n, i) == 95) {
+            i += 1;
+        }
+    }
+    return i;
+}
+
+fn is_float_literal(b: Buf, n: u32, start: u32, end: u32) -> bool {
+    var i: u32 = start;
+    while i < end {
+        let c: u32 = at(b, n, i);
+        if c == 46 || c == 101 || c == 69 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn scan_quoted(b: Buf, n: u32, start: u32, quote: u32) -> u32 {
+    var i: u32 = start + 1;
+    while i < n {
+        let c: u32 = at(b, n, i);
+        if c == 0 {
+            return 0;
+        }
+        if c == quote {
+            return i + 1;
+        }
+        if c == 92 {
+            if i + 1 >= n {
+                return 0;
+            }
+            i += 2;
+        } else {
+            let w: u32 = utf8_width(b, n, i);
+            if w == 0 {
+                return 0;
+            }
+            i += w;
+        }
+    }
+    return 0;
+}
+
+fn dump_tokens(tokens: Buf) {
+    let tlen: usize = buf_len(tokens);
+    var rec: usize = 0;
+    var idx: u32 = 0;
+    while rec + 16 <= tlen {
+        let kind: u32 = read_u8(tokens, rec);
+        let start: u32 = read_u32(tokens, rec + 4);
+        let end: u32 = read_u32(tokens, rec + 8);
+        print_u32(idx);
+        print_str(":");
+        print_u32(start);
+        print_str("..");
+        print_u32(end);
+        print_str(" ");
+        print_str(kind_name(kind));
+        print_str("\n");
+        rec += 16;
+        idx += 1;
+    }
+    return;
+}
+
+// Aux mode: dump decoded integer literal payloads (index, radix, value, ovf).
+fn dump_aux(tokens: Buf) {
+    let tlen: usize = buf_len(tokens);
+    var rec: usize = 0;
+    var idx: u32 = 0;
+    while rec + 16 <= tlen {
+        let kind: u32 = read_u8(tokens, rec);
+        if kind == 2 {
+            let aux: u32 = read_u32(tokens, rec + 12);
+            let ovf: bool = (aux & 1073741824) != 0;
+            let code: u32 = (aux >> 28) & 3;
+            let value: u32 = aux & 268435455;
+            var radix: u32 = 10;
+            if code == 1 {
+                radix = 16;
+            } else if code == 2 {
+                radix = 2;
+            } else if code == 3 {
+                radix = 8;
+            }
+            print_u32(idx);
+            print_str(":r");
+            print_u32(radix);
+            print_str(" v");
+            print_u32(value);
+            if ovf {
+                print_str(" ovf");
+            }
+            print_str("\n");
+        }
+        rec += 16;
+        idx += 1;
+    }
+    return;
+}
+
+fn main() -> i32 {
+    let fs: FsCap = cap_fs();
+    let args: ArgsCap = cap_args();
+    var path: str = "tests/bootstrap/token_scan_input.dust";
+    if args_count(args) > 1 {
+        path = args_str(args, 1);
+    }
+    let src: Buf = fs_read(fs, path);
+    if buf_is_err(src) {
+        print_str("error=err_io\n");
+        return 2;
+    }
+    let n: u32 = buf_len(src) as u32;
+    var tokens: Buf = buf_new();
+    var i: u32 = 0;
+
+    while i < n {
+        let c: u32 = at(src, n, i);
+        if c == 0 {
+            buf_free(src);
+            buf_free(tokens);
+            return fail("err_nul", "E0003", i, 4);
+        }
+        if is_space(c) {
+            i += 1;
+            continue;
+        }
+        if c == 47 && at(src, n, i + 1) == 47 {
+            i += 2;
+            while i < n && at(src, n, i) != 10 && at(src, n, i) != 13 {
+                i += 1;
+            }
+            continue;
+        }
+        if c == 47 && at(src, n, i + 1) == 42 {
+            var depth: u32 = 1;
+            i += 2;
+            while i < n && depth > 0 {
+                let d: u32 = at(src, n, i);
+                if d == 0 {
+                    buf_free(src);
+                    buf_free(tokens);
+                    return fail("err_nul", "E0003", i, 4);
+                }
+                if d == 47 && at(src, n, i + 1) == 42 {
+                    depth += 1;
+                    i += 2;
+                } else if d == 42 && at(src, n, i + 1) == 47 {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    let w: u32 = utf8_width(src, n, i);
+                    if w == 0 {
+                        buf_free(src);
+                        buf_free(tokens);
+                        return fail("err_utf8", "E0002", i, 4);
+                    }
+                    i += w;
+                }
+            }
+            if depth != 0 {
+                buf_free(src);
+                buf_free(tokens);
+                return fail("err_unterm_comment", "E1002", i, 4);
+            }
+            continue;
+        }
+        if c >= 128 {
+            let w: u32 = utf8_width(src, n, i);
+            buf_free(src);
+            buf_free(tokens);
+            if w == 0 {
+                return fail("err_utf8", "E0002", i, 4);
+            }
+            return fail("err_non_ascii", "E1003", i, 4);
+        }
+        if is_ident_start(c) {
+            let start: u32 = i;
+            i += 1;
+            while i < n && is_ident_continue(at(src, n, i)) {
+                i += 1;
+            }
+            var kind: u32 = keyword_kind(src, start, i);
+            if i - start == 1 && c == 95 {
+                kind = 57;
+            }
+            tokens = push_record(tokens, kind, start, i, 0);
+            continue;
+        }
+        if is_digit(c) {
+            let start: u32 = i;
+            i = scan_number(src, n, i);
+            if is_float_literal(src, n, start, i) {
+                tokens = push_record(tokens, 3, start, i, 0);
+            } else {
+                let radix: u32 = number_radix(src, n, start);
+                let aux: u32 = decode_aux(src, n, start, i, radix);
+                tokens = push_record(tokens, 2, start, i, aux);
+            }
+            continue;
+        }
+        if c == 34 {
+            let start: u32 = i;
+            let end: u32 = scan_quoted(src, n, i, 34);
+            if end == 0 {
+                buf_free(src);
+                buf_free(tokens);
+                return fail("err_unterm_string", "E1007", start, 4);
+            }
+            i = end;
+            tokens = push_record(tokens, 4, start, end, 0);
+            continue;
+        }
+        if c == 39 {
+            let start: u32 = i;
+            let end: u32 = scan_quoted(src, n, i, 39);
+            if end == 0 {
+                buf_free(src);
+                buf_free(tokens);
+                return fail("err_unterm_char", "E1008", start, 4);
+            }
+            i = end;
+            tokens = push_record(tokens, 5, start, end, 0);
+            continue;
+        }
+
+        let start: u32 = i;
+        let c1: u32 = at(src, n, i + 1);
+        let c2: u32 = at(src, n, i + 2);
+        if c == 40 { tokens = push_record(tokens, 39, i, i + 1, 0); i += 1; }
+        else if c == 41 { tokens = push_record(tokens, 40, i, i + 1, 0); i += 1; }
+        else if c == 123 { tokens = push_record(tokens, 41, i, i + 1, 0); i += 1; }
+        else if c == 125 { tokens = push_record(tokens, 42, i, i + 1, 0); i += 1; }
+        else if c == 91 { tokens = push_record(tokens, 43, i, i + 1, 0); i += 1; }
+        else if c == 93 { tokens = push_record(tokens, 44, i, i + 1, 0); i += 1; }
+        else if c == 44 { tokens = push_record(tokens, 45, i, i + 1, 0); i += 1; }
+        else if c == 59 { tokens = push_record(tokens, 46, i, i + 1, 0); i += 1; }
+        else if c == 63 { tokens = push_record(tokens, 54, i, i + 1, 0); i += 1; }
+        else if c == 64 { tokens = push_record(tokens, 55, i, i + 1, 0); i += 1; }
+        else if c == 35 { tokens = push_record(tokens, 56, i, i + 1, 0); i += 1; }
+        else if c == 126 { tokens = push_record(tokens, 67, i, i + 1, 0); i += 1; }
+        else if c == 58 {
+            if c1 == 58 { tokens = push_record(tokens, 48, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 47, i, i + 1, 0); i += 1; }
+        } else if c == 46 {
+            if c1 == 46 && c2 == 61 { tokens = push_record(tokens, 51, i, i + 3, 0); i += 3; }
+            else if c1 == 46 { tokens = push_record(tokens, 50, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 49, i, i + 1, 0); i += 1; }
+        } else if c == 45 {
+            if c1 == 62 { tokens = push_record(tokens, 52, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = push_record(tokens, 80, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 59, i, i + 1, 0); i += 1; }
+        } else if c == 61 {
+            if c1 == 61 { tokens = push_record(tokens, 69, i, i + 2, 0); i += 2; }
+            else if c1 == 62 { tokens = push_record(tokens, 53, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 68, i, i + 1, 0); i += 1; }
+        } else if c == 33 {
+            if c1 == 61 { tokens = push_record(tokens, 70, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 66, i, i + 1, 0); i += 1; }
+        } else if c == 60 {
+            if c1 == 60 && c2 == 61 { tokens = push_record(tokens, 87, i, i + 3, 0); i += 3; }
+            else if c1 == 60 { tokens = push_record(tokens, 75, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = push_record(tokens, 72, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 71, i, i + 1, 0); i += 1; }
+        } else if c == 62 {
+            if c1 == 62 && c2 == 61 { tokens = push_record(tokens, 88, i, i + 3, 0); i += 3; }
+            else if c1 == 62 { tokens = push_record(tokens, 76, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = push_record(tokens, 74, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 73, i, i + 1, 0); i += 1; }
+        } else if c == 43 {
+            if c1 == 61 { tokens = push_record(tokens, 79, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 58, i, i + 1, 0); i += 1; }
+        } else if c == 42 {
+            if c1 == 61 { tokens = push_record(tokens, 81, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 60, i, i + 1, 0); i += 1; }
+        } else if c == 47 {
+            if c1 == 61 { tokens = push_record(tokens, 82, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 61, i, i + 1, 0); i += 1; }
+        } else if c == 37 {
+            if c1 == 61 { tokens = push_record(tokens, 83, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 62, i, i + 1, 0); i += 1; }
+        } else if c == 38 {
+            if c1 == 38 { tokens = push_record(tokens, 77, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = push_record(tokens, 84, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 63, i, i + 1, 0); i += 1; }
+        } else if c == 124 {
+            if c1 == 124 { tokens = push_record(tokens, 78, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = push_record(tokens, 85, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 64, i, i + 1, 0); i += 1; }
+        } else if c == 94 {
+            if c1 == 61 { tokens = push_record(tokens, 86, i, i + 2, 0); i += 2; }
+            else { tokens = push_record(tokens, 65, i, i + 1, 0); i += 1; }
+        } else {
+            buf_free(src);
+            buf_free(tokens);
+            return fail("err_unexpected_char", "E1001", start, 4);
+        }
+    }
+
+    tokens = push_record(tokens, 0, n, n, 0);
+    if args_count(args) > 2 {
+        dump_aux(tokens);
+    } else {
+        dump_tokens(tokens);
+    }
+    buf_free(tokens);
+    buf_free(src);
+    return 0;
+}

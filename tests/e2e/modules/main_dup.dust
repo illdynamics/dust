@@ -1,0 +1,7 @@
+module main;
+import dup_a;
+import dup_b;
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,22 @@
+module buffers;
+
+fn main() -> i32 {
+    var b: Buf = buf_new();
+    print_u32(buf_len(b) as u32);
+    print_str("\n");
+    var i: u32 = 0;
+    while i < 20 {
+        b = buf_push(b, (65 + i) as u8);
+        i += 1;
+    }
+    print_u32(buf_len(b) as u32);
+    print_str("\n");
+    print_u32(buf_get(b, 0) as u32);
+    print_str("\n");
+    print_u32(buf_get(b, 19) as u32);
+    print_str("\n");
+    print_str(buf_as_str(b));
+    print_str("\n");
+    buf_free(b);
+    return 0;
+}

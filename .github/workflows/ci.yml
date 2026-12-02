@@ -1,0 +1,23 @@
+name: C11 seed CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  c11-seed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: cc --version && make --version
+      - name: Build
+        run: make CC=cc bootstrap
+      - name: Test
+        run: make CC=cc test
+      - name: Sanitizers
+        run: make CC=cc test-sanitize
+      - name: Independence
+        run: make check-independence
+      - name: Out-of-tree build
+        run: make CC=cc BUILD_DIR=build/out-of-tree test

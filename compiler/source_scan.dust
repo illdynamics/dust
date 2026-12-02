@@ -1,0 +1,188 @@
+module source_scan;
+
+// S19-T03c2 — Dust-written streaming source scanner.
+//
+// This is the second real compiler source primitive written in Dust (the
+// first is line_index.dust). It reuses the audited `fs_read` host boundary and
+// reproduces the C seed source manager's policy exactly:
+//   * reject an embedded NUL byte;
+//   * validate UTF-8 (no overlongs, no surrogates, nothing above U+10FFFF);
+//   * count line starts using LF, CRLF and lone CR, with the C source
+//     manager's convention that a trailing terminator opens one final line.
+//
+// It deliberately does not allocate tokens or build a lexer yet. The current
+// subset has no dynamic token/container support. Output is deterministic and
+// key=value formatted so shell tests can compare it byte-for-byte.
+//
+// Exit codes: 0 ok, 2 read error, 3 NUL byte, 4 invalid UTF-8.
+
+fn is_cont(x: u32) -> bool {
+    return x >= 128 && x <= 191;
+}
+
+fn is_ident_start(x: u32) -> bool {
+    return (x >= 65 && x <= 90) || (x >= 97 && x <= 122) || x == 95;
+}
+
+fn is_digit(x: u32) -> bool {
+    return x >= 48 && x <= 57;
+}
+
+fn is_ascii_ws(x: u32) -> bool {
+    return x == 32 || x == 9 || x == 10 || x == 13 || x == 12 || x == 11;
+}
+
+// Returns the UTF-8 sequence width (1..4), or 0 if the bytes at `i` are not a
+// valid encoding. A NUL is width 1 here; main rejects it explicitly first.
+fn utf8_width(b: Buf, n: u32, i: u32) -> u32 {
+    let b0: u32 = buf_get(b, i as usize) as u32;
+    if b0 < 128 {
+        return 1;
+    }
+    if b0 >= 194 && b0 <= 223 {
+        if i + 1 >= n {
+            return 0;
+        }
+        let b1: u32 = buf_get(b, (i + 1) as usize) as u32;
+        if !is_cont(b1) {
+            return 0;
+        }
+        return 2;
+    }
+    if b0 >= 224 && b0 <= 239 {
+        if i + 2 >= n {
+            return 0;
+        }
+        let b1: u32 = buf_get(b, (i + 1) as usize) as u32;
+        let b2: u32 = buf_get(b, (i + 2) as usize) as u32;
+        if !is_cont(b1) || !is_cont(b2) {
+            return 0;
+        }
+        if b0 == 224 && b1 < 160 {
+            return 0;
+        }
+        if b0 == 237 && b1 > 159 {
+            return 0;
+        }
+        return 3;
+    }
+    if b0 >= 240 && b0 <= 244 {
+        if i + 3 >= n {
+            return 0;
+        }
+        let b1: u32 = buf_get(b, (i + 1) as usize) as u32;
+        let b2: u32 = buf_get(b, (i + 2) as usize) as u32;
+        let b3: u32 = buf_get(b, (i + 3) as usize) as u32;
+        if !is_cont(b1) || !is_cont(b2) || !is_cont(b3) {
+            return 0;
+        }
+        if b0 == 240 && b1 < 144 {
+            return 0;
+        }
+        if b0 == 244 && b1 > 143 {
+            return 0;
+        }
+        return 4;
+    }
+    return 0;
+}
+
+fn emit_u32(key: str, value: u32) {
+    print_str(key);
+    print_u32(value);
+    print_str("\n");
+    return;
+}
+
+fn report_err(status: str, offset: u32, code: i32) -> i32 {
+    print_str("status=");
+    print_str(status);
+    print_str("\n");
+    print_u32(offset);
+    print_str("\n");
+    return code;
+}
+
+fn main() -> i32 {
+    let fs: FsCap = cap_fs();
+    let args: ArgsCap = cap_args();
+    var path: str = "tests/bootstrap/source_scan_valid.txt";
+    if args_count(args) > 1 {
+        path = args_str(args, 1);
+    }
+    let b: Buf = fs_read(fs, path);
+    if buf_is_err(b) {
+        print_str("status=err_io\n");
+        return 2;
+    }
+    let total: u32 = buf_len(b) as u32;
+    var i: u32 = 0;
+    var lines: u32 = 1;
+    var codepoints: u32 = 0;
+    var ascii_count: u32 = 0;
+    var unicode_count: u32 = 0;
+    var ascii_ws: u32 = 0;
+    var ascii_ident_start: u32 = 0;
+    var ascii_digit: u32 = 0;
+    var ascii_other: u32 = 0;
+
+    while i < total {
+        let b0: u32 = buf_get(b, i as usize) as u32;
+        if b0 == 0 {
+            buf_free(b);
+            return report_err("err_nul", i, 3);
+        }
+        let w: u32 = utf8_width(b, total, i);
+        if w == 0 {
+            buf_free(b);
+            return report_err("err_utf8", i, 4);
+        }
+        codepoints += 1;
+        if w == 1 {
+            ascii_count += 1;
+            if is_ascii_ws(b0) {
+                ascii_ws += 1;
+            } else if is_ident_start(b0) {
+                ascii_ident_start += 1;
+            } else if is_digit(b0) {
+                ascii_digit += 1;
+            } else {
+                ascii_other += 1;
+            }
+        } else {
+            unicode_count += 1;
+        }
+
+        if b0 == 13 {
+            lines += 1;
+            if i + 1 < total && (buf_get(b, (i + 1) as usize) as u32) == 10 {
+                // The C line map folds CRLF into one terminator, but both
+                // bytes are still source codepoints and whitespace.
+                codepoints += 1;
+                ascii_count += 1;
+                ascii_ws += 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if b0 == 10 {
+            lines += 1;
+            i += 1;
+        } else {
+            i += w;
+        }
+    }
+
+    print_str("status=ok\n");
+    emit_u32("len=", total);
+    emit_u32("lines=", lines);
+    emit_u32("codepoints=", codepoints);
+    emit_u32("ascii=", ascii_count);
+    emit_u32("unicode=", unicode_count);
+    emit_u32("ascii_ws=", ascii_ws);
+    emit_u32("ascii_ident_start=", ascii_ident_start);
+    emit_u32("ascii_digit=", ascii_digit);
+    emit_u32("ascii_other=", ascii_other);
+    buf_free(b);
+    return 0;
+}

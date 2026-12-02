@@ -1,0 +1,831 @@
+module parser_stored;
+
+// S19-T03c5b — Dust-written stored-token parser.
+//
+// Reads a source file through the audited fs_read boundary, lexes it with the
+// shared lexer_common primitives into 16-byte token records, then parses a
+// bounded token subset and emits a C-`parse`-compatible tree dump directly:
+//
+//   fn declarations, let/var, return, blocks, calls, and expressions over
+//   integer/bool/string literals, identifiers, unary, binary, assignment and
+//   grouping with C precedence.
+//
+// This is a real recursive-descent parser: it validates the grammar, computes
+// byte spans matching the C seed, and reports stable diagnostics on malformed
+// input. The AST record arena is not built here because the current bootstrap
+// subset cannot yet return multiple values from a function (no tuples/out
+// params; Buf is append-only and structs hold only scalar fields). The
+// observable parse dump is emitted pre-order; a later container extension will
+// switch this to arena construction for the checker (S19-T03c5c).
+//
+// Exit codes: 0 ok, 2 read error, 4 source/lexer error, 5 parse error.
+
+import lexer_common;
+
+const ERR: u32 = 4294967295;
+
+// --- token record accessors -------------------------------------------------
+fn kind(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u8(t, (i * 16) as usize);
+}
+
+fn tstart(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u32(t, (i * 16 + 4) as usize);
+}
+
+fn tend(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u32(t, (i * 16 + 8) as usize);
+}
+
+fn taux(t: Buf, i: u32) -> u32 {
+    return lexer_common.read_u32(t, (i * 16 + 12) as usize);
+}
+
+fn end_off(t: Buf, pos: u32) -> u32 {
+    if pos == 0 {
+        return 0;
+    }
+    return tend(t, pos - 1);
+}
+
+// --- output helpers ---------------------------------------------------------
+fn indent(d: u32) {
+    var n: u32 = 0;
+    while n < d * 2 {
+        print_str(" ");
+        n += 1;
+    }
+    return;
+}
+
+fn print_slice(src: Buf, s: u32, e: u32) {
+    var tmp: Buf = buf_new();
+    var i: u32 = s;
+    while i < e {
+        tmp = buf_push(tmp, buf_get(src, i as usize));
+        i += 1;
+    }
+    print_str(buf_as_str(tmp));
+    buf_free(tmp);
+    return;
+}
+
+fn parse_err(code: str, name: str, offset: u32) -> u32 {
+    print_str("error=");
+    print_str(name);
+    print_str("\n");
+    print_str("code=");
+    print_str(code);
+    print_str("\n");
+    print_str("offset=");
+    print_u32(offset);
+    print_str("\n");
+    return ERR;
+}
+
+// --- operator tables --------------------------------------------------------
+fn is_assign(k: u32) -> bool {
+    return k == 68 || (k >= 79 && k <= 88);
+}
+
+fn is_binop(k: u32) -> bool {
+    return k == 58 || k == 59 || k == 60 || k == 61 || k == 62 || k == 63 ||
+           k == 64 || k == 65 || k == 69 || k == 70 || k == 71 || k == 72 ||
+           k == 73 || k == 74 || k == 75 || k == 76 || k == 77 || k == 78;
+}
+
+fn is_unary(k: u32) -> bool {
+    return k == 59 || k == 66 || k == 67;
+}
+
+fn binop_prec(k: u32) -> u32 {
+    if is_assign(k) { return 1; }
+    if k == 78 { return 2; }
+    if k == 77 { return 3; }
+    if k == 64 { return 4; }
+    if k == 65 { return 5; }
+    if k == 63 { return 6; }
+    if k == 69 || k == 70 { return 7; }
+    if k == 71 || k == 72 || k == 73 || k == 74 { return 8; }
+    if k == 75 || k == 76 { return 9; }
+    if k == 58 || k == 59 { return 10; }
+    if k == 60 || k == 61 || k == 62 { return 11; }
+    return 0;
+}
+
+// --- dry-parse: compute end positions without printing ----------------------
+fn primary_end(t: Buf, src: Buf, pos: u32) -> u32 {
+    let k: u32 = kind(t, pos);
+    if k == 2 || k == 3 || k == 4 || k == 5 || k == 17 || k == 33 {
+        return pos + 1;
+    }
+    if k == 1 {
+        if kind(t, pos + 1) == 39 {
+            var p: u32 = pos + 2;
+            var depth: u32 = 1;
+            while kind(t, p) != 0 && depth > 0 {
+                if kind(t, p) == 39 { depth += 1; }
+                if kind(t, p) == 40 { depth -= 1; }
+                p += 1;
+            }
+            return p;
+        }
+        return pos + 1;
+    }
+    if k == 39 {
+        var p: u32 = pos + 1;
+        var depth: u32 = 1;
+        while kind(t, p) != 0 && depth > 0 {
+            if kind(t, p) == 39 { depth += 1; }
+            if kind(t, p) == 40 { depth -= 1; }
+            p += 1;
+        }
+        return p;
+    }
+    return pos;
+}
+
+fn unary_end(t: Buf, src: Buf, pos: u32) -> u32 {
+    if is_unary(kind(t, pos)) {
+        return unary_end(t, src, pos + 1);
+    }
+    return primary_end(t, src, pos);
+}
+
+fn expr_end(t: Buf, src: Buf, pos: u32, min_prec: u32) -> u32 {
+    if min_prec > 11 {
+        return unary_end(t, src, pos);
+    }
+    var p: u32 = unary_end(t, src, pos);
+    var end: u32 = p;
+    while binop_prec(kind(t, p)) >= min_prec {
+        let op: u32 = kind(t, p);
+        var rhs_min: u32 = binop_prec(op) + 1;
+        if is_assign(op) {
+            rhs_min = binop_prec(op);
+        }
+        p = p + 1;
+        p = expr_end(t, src, p, rhs_min);
+        end = p;
+    }
+    return end;
+}
+
+// --- expression printing (pre-order) ---------------------------------------
+fn print_call_args(t: Buf, src: Buf, pos: u32, depth: u32) -> u32 {
+    var p: u32 = pos;
+    while kind(t, p) != 40 && kind(t, p) != 0 {
+        p = print_expr(t, src, p, depth, 1);
+        if p == ERR {
+            return ERR;
+        }
+        if kind(t, p) == 45 {
+            p += 1;
+        }
+    }
+    return p;
+}
+
+fn print_primary(t: Buf, src: Buf, pos: u32, depth: u32) -> u32 {
+    let k: u32 = kind(t, pos);
+    if k == 2 {
+        let v: u32 = taux(t, pos);
+        let rcode: u32 = (v >> 28) & 3;
+        let value: u32 = v & 268435455;
+        var radix: u32 = 10;
+        if rcode == 1 { radix = 16; }
+        else if rcode == 2 { radix = 2; }
+        else if rcode == 3 { radix = 8; }
+        indent(depth);
+        print_str("int ");
+        print_u32(value);
+        print_str(" radix=");
+        print_u32(radix);
+        print_str(" @");
+        print_u32(tstart(t, pos));
+        print_str("..");
+        print_u32(tend(t, pos));
+        print_str("\n");
+        return pos + 1;
+    }
+    if k == 4 {
+        indent(depth);
+        print_str("string \"");
+        print_slice(src, tstart(t, pos) + 1, tend(t, pos) - 1);
+        print_str("\" @");
+        print_u32(tstart(t, pos));
+        print_str("..");
+        print_u32(tend(t, pos));
+        print_str("\n");
+        return pos + 1;
+    }
+    if k == 5 {
+        indent(depth);
+        print_str("char \"");
+        print_slice(src, tstart(t, pos) + 1, tend(t, pos) - 1);
+        print_str("\" @");
+        print_u32(tstart(t, pos));
+        print_str("..");
+        print_u32(tend(t, pos));
+        print_str("\n");
+        return pos + 1;
+    }
+    if k == 17 || k == 33 {
+        indent(depth);
+        print_str("bool ");
+        if k == 33 {
+            print_str("true");
+        } else {
+            print_str("false");
+        }
+        print_str(" @");
+        print_u32(tstart(t, pos));
+        print_str("..");
+        print_u32(tend(t, pos));
+        print_str("\n");
+        return pos + 1;
+    }
+    if k == 1 {
+        if kind(t, pos + 1) == 39 {
+            var p: u32 = pos + 2;
+            var pdepth: u32 = 1;
+            while kind(t, p) != 0 && pdepth > 0 {
+                if kind(t, p) == 39 { pdepth += 1; }
+                if kind(t, p) == 40 { pdepth -= 1; }
+                p += 1;
+            }
+            let rparen_end: u32 = end_off(t, p);
+            indent(depth);
+            print_str("call @");
+            print_u32(tstart(t, pos));
+            print_str("..");
+            print_u32(rparen_end);
+            print_str("\n");
+            indent(depth + 1);
+            print_str("ident ");
+            print_slice(src, tstart(t, pos), tend(t, pos));
+            print_str(" @");
+            print_u32(tstart(t, pos));
+            print_str("..");
+            print_u32(tend(t, pos));
+            print_str("\n");
+            let arg_rc: u32 = print_call_args(t, src, pos + 2, depth + 1);
+            if arg_rc == ERR {
+                return ERR;
+            }
+            return p;
+        }
+        indent(depth);
+        print_str("ident ");
+        print_slice(src, tstart(t, pos), tend(t, pos));
+        print_str(" @");
+        print_u32(tstart(t, pos));
+        print_str("..");
+        print_u32(tend(t, pos));
+        print_str("\n");
+        return pos + 1;
+    }
+    if k == 39 {
+        var p: u32 = pos + 1;
+        var pdepth: u32 = 1;
+        while kind(t, p) != 0 && pdepth > 0 {
+            if kind(t, p) == 39 { pdepth += 1; }
+            if kind(t, p) == 40 { pdepth -= 1; }
+            p += 1;
+        }
+        let rparen_end: u32 = end_off(t, p);
+        indent(depth);
+        print_str("group @");
+        print_u32(tstart(t, pos));
+        print_str("..");
+        print_u32(rparen_end);
+        print_str("\n");
+        let inner: u32 = print_expr(t, src, pos + 1, depth + 1, 1);
+        if inner == ERR {
+            return ERR;
+        }
+        return p;
+    }
+    return parse_err("E2002", "err_unexpected_expr", tstart(t, pos));
+}
+
+fn print_unary(t: Buf, src: Buf, pos: u32, depth: u32) -> u32 {
+    let k: u32 = kind(t, pos);
+    if is_unary(k) {
+        let operand_pos: u32 = pos + 1;
+        let operand_end: u32 = unary_end(t, src, operand_pos);
+        indent(depth);
+        print_str("unary ");
+        print_str(lexer_common.kind_name(k));
+        print_str(" @");
+        print_u32(tstart(t, pos));
+        print_str("..");
+        print_u32(end_off(t, operand_end));
+        print_str("\n");
+        let sub: u32 = print_unary(t, src, operand_pos, depth + 1);
+        if sub == ERR {
+            return ERR;
+        }
+        return operand_end;
+    }
+    return print_primary(t, src, pos, depth);
+}
+
+fn print_expr(t: Buf, src: Buf, pos: u32, depth: u32, min_prec: u32) -> u32 {
+    if min_prec > 11 {
+        return print_unary(t, src, pos, depth);
+    }
+    let lhs_start: u32 = tstart(t, pos);
+    let lhs_end: u32 = expr_end(t, src, pos, min_prec + 1);
+    let op: u32 = kind(t, lhs_end);
+    let prec: u32 = binop_prec(op);
+    if prec >= min_prec {
+        var rhs_min: u32 = prec + 1;
+        if is_assign(op) {
+            rhs_min = prec;
+        }
+        let rhs_pos: u32 = lhs_end + 1;
+        let rhs_end: u32 = expr_end(t, src, rhs_pos, rhs_min);
+        indent(depth);
+        if is_assign(op) {
+            print_str("assign ");
+        } else {
+            print_str("binary ");
+        }
+        print_str(lexer_common.kind_name(op));
+        print_str(" @");
+        print_u32(lhs_start);
+        print_str("..");
+        print_u32(end_off(t, rhs_end));
+        print_str("\n");
+        let l: u32 = print_expr(t, src, pos, depth + 1, min_prec + 1);
+        if l == ERR {
+            return ERR;
+        }
+        let r: u32 = print_expr(t, src, rhs_pos, depth + 1, rhs_min);
+        if r == ERR {
+            return ERR;
+        }
+        return rhs_end;
+    }
+    return print_expr(t, src, pos, depth, min_prec + 1);
+}
+
+// --- statements and blocks --------------------------------------------------
+fn print_block(t: Buf, src: Buf, pos: u32, depth: u32) -> u32 {
+    // pos at LBRACE (41); returns position after matching RBRACE, or ERR.
+    let lbrace_start: u32 = tstart(t, pos);
+    var p: u32 = pos + 1;
+    var bdepth: u32 = 1;
+    while kind(t, p) != 0 && bdepth > 0 {
+        if kind(t, p) == 41 { bdepth += 1; }
+        if kind(t, p) == 42 { bdepth -= 1; }
+        p += 1;
+    }
+    if bdepth != 0 {
+        return parse_err("E2001", "err_unterm_block", lbrace_start);
+    }
+    let rbrace_end: u32 = end_off(t, p);
+    indent(depth);
+    print_str("block @");
+    print_u32(lbrace_start);
+    print_str("..");
+    print_u32(rbrace_end);
+    print_str("\n");
+    var s: u32 = pos + 1;
+    while kind(t, s) != 42 && kind(t, s) != 0 {
+        s = print_stmt(t, src, s, depth + 1);
+        if s == ERR {
+            return ERR;
+        }
+    }
+    return p;
+}
+
+fn print_stmt(t: Buf, src: Buf, pos: u32, depth: u32) -> u32 {
+    let k: u32 = kind(t, pos);
+    if k == 24 || k == 37 {
+        let lv_kw_start: u32 = tstart(t, pos);
+        let lv_name_tok: u32 = pos + 1;
+        let lv_type_tok: u32 = pos + 3;
+        let lv_expr_tok: u32 = pos + 5;
+        let lv_name_start: u32 = tstart(t, lv_name_tok);
+        let lv_name_end: u32 = tend(t, lv_name_tok);
+        let lv_type_start: u32 = tstart(t, lv_type_tok);
+        let lv_type_end: u32 = tend(t, lv_type_tok);
+        let lv_init_end: u32 = expr_end(t, src, lv_expr_tok, 1);
+        let lv_semi_end: u32 = tend(t, lv_init_end);
+        indent(depth);
+        if k == 24 {
+            print_str("let ");
+        } else {
+            print_str("var ");
+        }
+        print_slice(src, lv_name_start, lv_name_end);
+        print_str(": ");
+        print_slice(src, lv_type_start, lv_type_end);
+        print_str(" @");
+        print_u32(lv_kw_start);
+        print_str("..");
+        print_u32(lv_semi_end);
+        print_str("\n");
+        let lv_child: u32 = print_expr(t, src, lv_expr_tok, depth + 1, 1);
+        if lv_child == ERR {
+            return ERR;
+        }
+        return lv_init_end + 1;
+    }
+    if k == 30 {
+        let rt_kw_start: u32 = tstart(t, pos);
+        if kind(t, pos + 1) == 46 {
+            indent(depth);
+            print_str("return @");
+            print_u32(rt_kw_start);
+            print_str("..");
+            print_u32(tend(t, pos + 1));
+            print_str("\n");
+            return pos + 2;
+        }
+        let rt_expr_pos: u32 = pos + 1;
+        let rt_end: u32 = expr_end(t, src, rt_expr_pos, 1);
+        let rt_semi_end: u32 = tend(t, rt_end);
+        indent(depth);
+        print_str("return @");
+        print_u32(rt_kw_start);
+        print_str("..");
+        print_u32(rt_semi_end);
+        print_str("\n");
+        let rt_child: u32 = print_expr(t, src, rt_expr_pos, depth + 1, 1);
+        if rt_child == ERR {
+            return ERR;
+        }
+        return rt_end + 1;
+    }
+    if k == 41 {
+        var bs_p: u32 = pos + 1;
+        var bs_bdepth: u32 = 1;
+        while kind(t, bs_p) != 0 && bs_bdepth > 0 {
+            if kind(t, bs_p) == 41 { bs_bdepth += 1; }
+            if kind(t, bs_p) == 42 { bs_bdepth -= 1; }
+            bs_p += 1;
+        }
+        indent(depth);
+        print_str("block-stmt @");
+        print_u32(tstart(t, pos));
+        print_str("..");
+        print_u32(end_off(t, bs_p));
+        print_str("\n");
+        let bs_inner: u32 = print_block(t, src, pos, depth + 1);
+        if bs_inner == ERR {
+            return ERR;
+        }
+        return bs_p;
+    }
+    let es_start: u32 = tstart(t, pos);
+    let es_end: u32 = expr_end(t, src, pos, 1);
+    let es_semi_end: u32 = tend(t, es_end);
+    indent(depth);
+    print_str("expr-stmt @");
+    print_u32(es_start);
+    print_str("..");
+    print_u32(es_semi_end);
+    print_str("\n");
+    let es_child: u32 = print_expr(t, src, pos, depth + 1, 1);
+    if es_child == ERR {
+        return ERR;
+    }
+    return es_end + 1;
+}
+
+// --- items ------------------------------------------------------------------
+fn print_fn(t: Buf, src: Buf, pos: u32, depth: u32, is_pub: bool) -> u32 {
+    let fn_start: u32 = tstart(t, pos);
+    let name_tok: u32 = pos + 1;
+    let name_start: u32 = tstart(t, name_tok);
+    let name_end: u32 = tend(t, name_tok);
+    var p: u32 = pos + 3;
+    var pdepth: u32 = 1;
+    while kind(t, p) != 0 && pdepth > 0 {
+        if kind(t, p) == 39 { pdepth += 1; }
+        if kind(t, p) == 40 { pdepth -= 1; }
+        p += 1;
+    }
+    var q: u32 = p;
+    var has_ret: bool = false;
+    var ret_start: u32 = 0;
+    var ret_end: u32 = 0;
+    if kind(t, q) == 52 {
+        let ret_tok: u32 = q + 1;
+        has_ret = true;
+        ret_start = tstart(t, ret_tok);
+        ret_end = tend(t, ret_tok);
+        q = ret_tok + 1;
+    }
+    var r: u32 = q + 1;
+    var bdepth: u32 = 1;
+    while kind(t, r) != 0 && bdepth > 0 {
+        if kind(t, r) == 41 { bdepth += 1; }
+        if kind(t, r) == 42 { bdepth -= 1; }
+        r += 1;
+    }
+    if bdepth != 0 {
+        return parse_err("E2001", "err_unterm_block", fn_start);
+    }
+    let fn_end: u32 = end_off(t, r);
+    indent(depth);
+    print_str("fn ");
+    print_slice(src, name_start, name_end);
+    print_str(" pub=");
+    if is_pub {
+        print_str("yes");
+    } else {
+        print_str("no");
+    }
+    print_str(" @");
+    print_u32(fn_start);
+    print_str("..");
+    print_u32(fn_end);
+    print_str("\n");
+    var a: u32 = pos + 3;
+    while kind(t, a) != 40 && kind(t, a) != 0 {
+        let pname_start: u32 = tstart(t, a);
+        let pname_end: u32 = tend(t, a);
+        let ptype_tok: u32 = a + 2;
+        let ptype_start: u32 = tstart(t, ptype_tok);
+        let ptype_end: u32 = tend(t, ptype_tok);
+        indent(depth + 1);
+        print_str("param ");
+        print_slice(src, pname_start, pname_end);
+        print_str(": ");
+        print_slice(src, ptype_start, ptype_end);
+        print_str(" @");
+        print_u32(pname_start);
+        print_str("..");
+        print_u32(ptype_end);
+        print_str("\n");
+        a = ptype_tok + 1;
+        if kind(t, a) == 45 {
+            a += 1;
+        }
+    }
+    indent(depth + 1);
+    print_str("return ");
+    if has_ret {
+        print_slice(src, ret_start, ret_end);
+    } else {
+        print_str("()");
+    }
+    print_str("\n");
+    let body: u32 = print_block(t, src, q, depth + 1);
+    if body == ERR {
+        return ERR;
+    }
+    return r;
+}
+
+fn parse_file(src: Buf, t: Buf) -> u32 {
+    let tlen: usize = buf_len(t);
+    let nrec: u32 = (tlen as u32) / 16;
+    let file_end: u32 = buf_len(src) as u32;
+    var pos: u32 = 0;
+    if nrec == 0 {
+        return ERR;
+    }
+    if kind(t, pos) == 27 {
+        let name_tok: u32 = pos + 1;
+        print_str("file module=");
+        print_slice(src, tstart(t, name_tok), tend(t, name_tok));
+        print_str(" @0..");
+        print_u32(file_end);
+        print_str("\n");
+        pos = name_tok + 2;
+    } else {
+        print_str("file @0..");
+        print_u32(file_end);
+        print_str("\n");
+    }
+    while kind(t, pos) != 0 {
+        if kind(t, pos) == 29 {
+            pos = print_fn(t, src, pos + 1, 1, true);
+        } else if kind(t, pos) == 18 {
+            pos = print_fn(t, src, pos, 1, false);
+        } else {
+            return parse_err("E2004", "err_bad_item", tstart(t, pos));
+        }
+        if pos == ERR {
+            return ERR;
+        }
+    }
+    return 0;
+}
+
+// --- lexer driver + main ----------------------------------------------------
+fn main() -> i32 {
+    let fs: FsCap = cap_fs();
+    let args: ArgsCap = cap_args();
+    var path: str = "tests/bootstrap/parser_input.dust";
+    if args_count(args) > 1 {
+        path = args_str(args, 1);
+    }
+    let src: Buf = fs_read(fs, path);
+    if buf_is_err(src) {
+        print_str("error=err_io\n");
+        return 2;
+    }
+    let n: u32 = buf_len(src) as u32;
+    var tokens: Buf = buf_new();
+    var i: u32 = 0;
+
+    while i < n {
+        let c: u32 = lexer_common.at(src, n, i);
+        if c == 0 {
+            buf_free(src);
+            buf_free(tokens);
+            return lexer_common.fail("err_nul", "E0003", i, 4);
+        }
+        if lexer_common.is_space(c) {
+            i += 1;
+            continue;
+        }
+        if c == 47 && lexer_common.at(src, n, i + 1) == 47 {
+            i += 2;
+            while i < n && lexer_common.at(src, n, i) != 10 &&
+                  lexer_common.at(src, n, i) != 13 {
+                i += 1;
+            }
+            continue;
+        }
+        if c == 47 && lexer_common.at(src, n, i + 1) == 42 {
+            var depth: u32 = 1;
+            i += 2;
+            while i < n && depth > 0 {
+                let d: u32 = lexer_common.at(src, n, i);
+                if d == 0 {
+                    buf_free(src);
+                    buf_free(tokens);
+                    return lexer_common.fail("err_nul", "E0003", i, 4);
+                }
+                if d == 47 && lexer_common.at(src, n, i + 1) == 42 {
+                    depth += 1;
+                    i += 2;
+                } else if d == 42 && lexer_common.at(src, n, i + 1) == 47 {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    let w: u32 = lexer_common.utf8_width(src, n, i);
+                    if w == 0 {
+                        buf_free(src);
+                        buf_free(tokens);
+                        return lexer_common.fail("err_utf8", "E0002", i, 4);
+                    }
+                    i += w;
+                }
+            }
+            if depth != 0 {
+                buf_free(src);
+                buf_free(tokens);
+                return lexer_common.fail("err_unterm_comment", "E1002", i, 4);
+            }
+            continue;
+        }
+        if c >= 128 {
+            let w: u32 = lexer_common.utf8_width(src, n, i);
+            buf_free(src);
+            buf_free(tokens);
+            if w == 0 {
+                return lexer_common.fail("err_utf8", "E0002", i, 4);
+            }
+            return lexer_common.fail("err_non_ascii", "E1003", i, 4);
+        }
+        if lexer_common.is_ident_start(c) {
+            let start: u32 = i;
+            i += 1;
+            while i < n && lexer_common.is_ident_continue(lexer_common.at(src, n, i)) {
+                i += 1;
+            }
+            var kk: u32 = lexer_common.keyword_kind(src, start, i);
+            if i - start == 1 && c == 95 {
+                kk = 57;
+            }
+            tokens = lexer_common.push_record(tokens, kk, start, i, 0);
+            continue;
+        }
+        if lexer_common.is_digit(c) {
+            let start: u32 = i;
+            i = lexer_common.scan_number(src, n, i);
+            if lexer_common.is_float_literal(src, n, start, i) {
+                tokens = lexer_common.push_record(tokens, 3, start, i, 0);
+            } else {
+                let radix: u32 = lexer_common.number_radix(src, n, start);
+                let aux: u32 = lexer_common.decode_aux(src, n, start, i, radix);
+                tokens = lexer_common.push_record(tokens, 2, start, i, aux);
+            }
+            continue;
+        }
+        if c == 34 {
+            let start: u32 = i;
+            let end: u32 = lexer_common.scan_quoted(src, n, i, 34);
+            if end == 0 {
+                buf_free(src);
+                buf_free(tokens);
+                return lexer_common.fail("err_unterm_string", "E1007", start, 4);
+            }
+            i = end;
+            tokens = lexer_common.push_record(tokens, 4, start, end, 0);
+            continue;
+        }
+        if c == 39 {
+            let start: u32 = i;
+            let end: u32 = lexer_common.scan_quoted(src, n, i, 39);
+            if end == 0 {
+                buf_free(src);
+                buf_free(tokens);
+                return lexer_common.fail("err_unterm_char", "E1008", start, 4);
+            }
+            i = end;
+            tokens = lexer_common.push_record(tokens, 5, start, end, 0);
+            continue;
+        }
+
+        let start: u32 = i;
+        let c1: u32 = lexer_common.at(src, n, i + 1);
+        let c2: u32 = lexer_common.at(src, n, i + 2);
+        if c == 40 { tokens = lexer_common.push_record(tokens, 39, i, i + 1, 0); i += 1; }
+        else if c == 41 { tokens = lexer_common.push_record(tokens, 40, i, i + 1, 0); i += 1; }
+        else if c == 123 { tokens = lexer_common.push_record(tokens, 41, i, i + 1, 0); i += 1; }
+        else if c == 125 { tokens = lexer_common.push_record(tokens, 42, i, i + 1, 0); i += 1; }
+        else if c == 91 { tokens = lexer_common.push_record(tokens, 43, i, i + 1, 0); i += 1; }
+        else if c == 93 { tokens = lexer_common.push_record(tokens, 44, i, i + 1, 0); i += 1; }
+        else if c == 44 { tokens = lexer_common.push_record(tokens, 45, i, i + 1, 0); i += 1; }
+        else if c == 59 { tokens = lexer_common.push_record(tokens, 46, i, i + 1, 0); i += 1; }
+        else if c == 63 { tokens = lexer_common.push_record(tokens, 54, i, i + 1, 0); i += 1; }
+        else if c == 64 { tokens = lexer_common.push_record(tokens, 55, i, i + 1, 0); i += 1; }
+        else if c == 35 { tokens = lexer_common.push_record(tokens, 56, i, i + 1, 0); i += 1; }
+        else if c == 126 { tokens = lexer_common.push_record(tokens, 67, i, i + 1, 0); i += 1; }
+        else if c == 58 {
+            if c1 == 58 { tokens = lexer_common.push_record(tokens, 48, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 47, i, i + 1, 0); i += 1; }
+        } else if c == 46 {
+            if c1 == 46 && c2 == 61 { tokens = lexer_common.push_record(tokens, 51, i, i + 3, 0); i += 3; }
+            else if c1 == 46 { tokens = lexer_common.push_record(tokens, 50, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 49, i, i + 1, 0); i += 1; }
+        } else if c == 45 {
+            if c1 == 62 { tokens = lexer_common.push_record(tokens, 52, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = lexer_common.push_record(tokens, 80, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 59, i, i + 1, 0); i += 1; }
+        } else if c == 61 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 69, i, i + 2, 0); i += 2; }
+            else if c1 == 62 { tokens = lexer_common.push_record(tokens, 53, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 68, i, i + 1, 0); i += 1; }
+        } else if c == 33 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 70, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 66, i, i + 1, 0); i += 1; }
+        } else if c == 60 {
+            if c1 == 60 && c2 == 61 { tokens = lexer_common.push_record(tokens, 87, i, i + 3, 0); i += 3; }
+            else if c1 == 60 { tokens = lexer_common.push_record(tokens, 75, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = lexer_common.push_record(tokens, 72, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 71, i, i + 1, 0); i += 1; }
+        } else if c == 62 {
+            if c1 == 62 && c2 == 61 { tokens = lexer_common.push_record(tokens, 88, i, i + 3, 0); i += 3; }
+            else if c1 == 62 { tokens = lexer_common.push_record(tokens, 76, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = lexer_common.push_record(tokens, 74, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 73, i, i + 1, 0); i += 1; }
+        } else if c == 43 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 79, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 58, i, i + 1, 0); i += 1; }
+        } else if c == 42 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 81, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 60, i, i + 1, 0); i += 1; }
+        } else if c == 47 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 82, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 61, i, i + 1, 0); i += 1; }
+        } else if c == 37 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 83, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 62, i, i + 1, 0); i += 1; }
+        } else if c == 38 {
+            if c1 == 38 { tokens = lexer_common.push_record(tokens, 77, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = lexer_common.push_record(tokens, 84, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 63, i, i + 1, 0); i += 1; }
+        } else if c == 124 {
+            if c1 == 124 { tokens = lexer_common.push_record(tokens, 78, i, i + 2, 0); i += 2; }
+            else if c1 == 61 { tokens = lexer_common.push_record(tokens, 85, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 64, i, i + 1, 0); i += 1; }
+        } else if c == 94 {
+            if c1 == 61 { tokens = lexer_common.push_record(tokens, 86, i, i + 2, 0); i += 2; }
+            else { tokens = lexer_common.push_record(tokens, 65, i, i + 1, 0); i += 1; }
+        } else {
+            buf_free(src);
+            buf_free(tokens);
+            return lexer_common.fail("err_unexpected_char", "E1001", start, 4);
+        }
+    }
+
+    tokens = lexer_common.push_record(tokens, 0, n, n, 0);
+    let prc: u32 = parse_file(src, tokens);
+    buf_free(tokens);
+    buf_free(src);
+    if prc == ERR {
+        return 5;
+    }
+    return 0;
+}

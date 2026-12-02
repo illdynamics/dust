@@ -1,0 +1,15 @@
+module own_buf;
+
+fn tag(b: own Buf, v: u8) -> Buf {
+    b = buf_push(b, v);
+    return b;
+}
+
+fn main() -> i32 {
+    var b: Buf = buf_new();
+    b = tag(b, 66);
+    print_u32(buf_get(b, 0) as u32);
+    print_str("\n");
+    buf_free(b);
+    return 0;
+}

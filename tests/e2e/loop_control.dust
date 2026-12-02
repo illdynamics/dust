@@ -1,0 +1,26 @@
+fn main() -> i32 {
+    var i: i32 = 0;
+    loop {
+        i += 1;
+        if i == 2 {
+            continue;
+        }
+        if i == 4 {
+            break;
+        }
+        print_i32(i);
+    }
+    print_str("\n");
+    var j: i32 = 0;
+    while j < 3 {
+        j += 1;
+    }
+    if j == 3 {
+        print_str("three\n");
+    } else if j == 2 {
+        print_str("two\n");
+    } else {
+        print_str("other\n");
+    }
+    return 0;
+}

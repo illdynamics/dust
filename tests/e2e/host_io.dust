@@ -1,0 +1,15 @@
+fn main() -> i32 {
+    let fs: FsCap = cap_fs();
+    let args: ArgsCap = cap_args();
+    print_i32(args_count(args));
+    print_str("\n");
+    print_str(args_str(args, 99));
+    print_str("|\n");
+    let w: i32 = fs_write(fs, "build/tests/e2e/host_io_file.txt", "cap-file\n");
+    print_i32(w);
+    print_str("\n");
+    let r: i32 = fs_read_print(fs, "build/tests/e2e/host_io_file.txt");
+    print_i32(r);
+    print_str("\n");
+    return 0;
+}

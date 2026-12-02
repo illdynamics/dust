@@ -1,0 +1,7 @@
+const BASE: i32 = 40 + 2;
+
+fn main() -> i32 {
+    print_i32(BASE);
+    print_str("\n");
+    return 0;
+}

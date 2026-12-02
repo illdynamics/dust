@@ -1,0 +1,28 @@
+fn main() -> i32 {
+    let a: i8 = 127;
+    print_bool(a + 0 == 127);
+    print_str("\n");
+    let b: u8 = 250;
+    print_bool(b + 5 == 255);
+    print_str("\n");
+    let c: i16 = -32768;
+    print_bool(c == -32768);
+    print_str("\n");
+    let d: u16 = 65535;
+    print_bool(d == 65535);
+    print_str("\n");
+    let e: i64 = 4000000000000000000;
+    let f: i64 = 1000000000000000000;
+    print_bool(e + f == 5000000000000000000);
+    print_str("\n");
+    let g: u64 = 18000000000000000000;
+    print_bool(g == 18000000000000000000);
+    print_str("\n");
+    let h: isize = -9;
+    print_bool(h == -9);
+    print_str("\n");
+    let i: usize = 42;
+    print_bool(i == 42);
+    print_str("\n");
+    return 0;
+}

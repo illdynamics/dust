@@ -1,0 +1,11 @@
+module core_math;
+
+pub const SCALE: i32 = 3;
+
+pub fn tripled_plus(a: i32, b: i32) -> i32 {
+    return a * SCALE + b;
+}
+
+pub fn identity(x: i32) -> i32 {
+    return x;
+}

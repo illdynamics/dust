@@ -1,0 +1,16 @@
+fn main() -> i32 {
+    let x: i32 = 1;
+    {
+        let x: i32 = 2;
+        print_i32(x);
+        print_str("\n");
+    }
+    print_i32(x);
+    print_str("\n");
+    if true {
+        let y: i32 = 9;
+        print_i32(y);
+        print_str("\n");
+    }
+    return 0;
+}

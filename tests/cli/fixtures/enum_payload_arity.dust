@@ -1,0 +1,6 @@
+enum E { C(i32) }
+
+fn main() -> i32 {
+    let e: E = E::C(1, 2);
+    return 0;
+}

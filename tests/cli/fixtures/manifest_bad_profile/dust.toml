@@ -1,0 +1,6 @@
+[package]
+name = "bad_profile"
+version = "1.0.0"
+profile = "std"
+[targets]
+main = "src/main.dust"

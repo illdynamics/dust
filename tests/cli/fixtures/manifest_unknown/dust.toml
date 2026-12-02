@@ -1,0 +1,11 @@
+[package]
+name = "unknowns_ok"
+version = "1.0.0"
+future_field = "reserved"
+
+[targets]
+main = "src/main.dust"
+bogus_number = 42
+
+[workspace]
+members = ["one", "two"]

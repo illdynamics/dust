@@ -1,0 +1,5 @@
+[package]
+name = "dotdot"
+version = "1.0.0"
+[targets]
+main = "../escape.dust"

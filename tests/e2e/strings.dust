@@ -1,0 +1,4 @@
+fn main() -> i32 {
+    print_str("tab:\tquote:\"slash:\\\n");
+    return 0;
+}

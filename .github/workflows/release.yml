@@ -1,0 +1,53 @@
+name: Build installable release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  installable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: cc --version && make --version
+
+      - name: Build
+        run: make CC=cc bootstrap
+
+      - name: Test
+        run: make CC=cc test
+
+      - name: Version
+        run: build/dustc-bootstrap --version
+
+      - name: Package installable tarball
+        run: make CC=cc dist
+
+      - name: Verify staged install
+        run: |
+          make CC=cc install DESTDIR="$PWD/build/install-check" PREFIX=/usr/local
+          "$PWD/build/install-check/usr/local/bin/dustc-bootstrap" --version
+          "$PWD/build/install-check/usr/local/bin/dustc" --version
+
+      - name: Upload installable tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: dust-installable
+          path: build/dust-*.tar.gz
+          if-no-files-found: error
+
+      - name: Attach tarball to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/dust-*.tar.gz
+          fail_on_unmatched_files: true
+          generate_release_notes: true

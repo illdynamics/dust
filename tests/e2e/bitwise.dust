@@ -1,0 +1,23 @@
+fn main() -> i32 {
+    print_i32(6 & 3);
+    print_str("\n");
+    print_i32(6 | 3);
+    print_str("\n");
+    print_i32(6 ^ 3);
+    print_str("\n");
+    var x: i32 = 1;
+    x <<= 4;
+    print_i32(x);
+    print_str("\n");
+    var y: i32 = 32;
+    y >>= 2;
+    print_i32(y);
+    print_str("\n");
+    var z: i32 = 6;
+    z &= 3;
+    print_i32(z);
+    print_str("\n");
+    print_i32(~0);
+    print_str("\n");
+    return 0;
+}

@@ -1,0 +1,6 @@
+[package]
+name = "dup"
+name = "dup2"
+version = "1.0.0"
+[targets]
+main = "src/main.dust"

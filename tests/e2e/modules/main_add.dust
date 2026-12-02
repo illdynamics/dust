@@ -1,0 +1,8 @@
+module main;
+import math;
+
+fn main() -> i32 {
+    print_i32(math.add(2, 3));
+    print_str("\n");
+    return 0;
+}

@@ -1,0 +1,24 @@
+module parser_probe;
+
+pub fn add(a: i32, b: i32) -> i32 {
+    let x: i32 = 40;
+    var y: i32 = x + 2;
+    y += b;
+    return add(x, y);
+}
+
+fn main() -> i32 {
+    print_i32(add(2, 3));
+    print_str("\n");
+    print_bool(true && false || true);
+    print_str("\n");
+    print_i32(-7 + (3 * 4));
+    print_str("\n");
+    {
+        var z: i32 = 6;
+        z &= 3;
+        print_i32(z);
+    }
+    print_str("\n");
+    return 0;
+}

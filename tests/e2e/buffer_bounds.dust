@@ -1,0 +1,9 @@
+module buffer_bounds;
+
+fn main() -> i32 {
+    var b: Buf = buf_new();
+    b = buf_push(b, 1);
+    print_u32(buf_get(b, 5) as u32);
+    buf_free(b);
+    return 0;
+}

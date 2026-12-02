@@ -1,0 +1,6 @@
+module main;
+import badmain;
+
+fn main() -> i32 {
+    return 0;
+}

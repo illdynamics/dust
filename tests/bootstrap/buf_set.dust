@@ -1,0 +1,20 @@
+module buf_set;
+
+fn main() -> i32 {
+    var b: Buf = buf_new();
+    b = buf_set(b, 0 as usize, 65 as u8);
+    b = buf_set(b, 2 as usize, 66 as u8);
+    b = buf_set(b, 5 as usize, 67 as u8);
+    print_u32(buf_len(b) as u32);
+    print_str("\n");
+    print_u32(buf_get(b, 0 as usize) as u32);
+    print_str("\n");
+    print_u32(buf_get(b, 1 as usize) as u32);
+    print_str("\n");
+    print_u32(buf_get(b, 2 as usize) as u32);
+    print_str("\n");
+    print_u32(buf_get(b, 5 as usize) as u32);
+    print_str("\n");
+    buf_free(b);
+    return 0;
+}

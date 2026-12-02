@@ -1,0 +1,6 @@
+[package]
+name = "arr"
+version = "1.0.0"
+[targets]
+main = "src/main.dust"
+tests = ["a.dust",]
