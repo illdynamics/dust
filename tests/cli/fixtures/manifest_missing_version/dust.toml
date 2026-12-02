@@ -1,0 +1,4 @@
+[package]
+name = "no_version"
+[targets]
+main = "src/main.dust"

@@ -1,0 +1,5 @@
+fn main() -> i32 {
+    let xs: [i32; 2] = [1, 2];
+    let i: i32 = -1;
+    return xs[i];
+}

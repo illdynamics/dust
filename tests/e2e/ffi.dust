@@ -1,0 +1,13 @@
+extern fn c_add(a: i32, b: i32) -> i32;
+extern fn c_abs(x: i32) -> i32;
+extern fn c_min(a: i32, b: i32) -> i32;
+
+fn main() -> i32 {
+    print_i32(c_add(20, 22));
+    print_str("\n");
+    print_i32(c_abs(0 - 7));
+    print_str("\n");
+    print_i32(c_min(9, 4));
+    print_str("\n");
+    return 0;
+}

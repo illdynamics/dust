@@ -1,0 +1,8 @@
+fn main() -> i32 {
+    let args: ArgsCap = cap_args();
+    print_i32(args_count(args));
+    print_str("\n");
+    print_str(args_str(args, 1));
+    print_str("\n");
+    return 0;
+}

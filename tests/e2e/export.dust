@@ -1,0 +1,12 @@
+// C-callable exports. No `main`: built with `emit --lib`.
+fn helper(x: i32) -> i32 {
+    return x + 1;
+}
+
+export fn demo_mul(a: i32, b: i32) -> i32 {
+    return helper(a) * b;
+}
+
+export fn demo_scale(x: i32) -> i64 {
+    return (x as i64) * 3;
+}

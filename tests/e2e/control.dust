@@ -1,0 +1,18 @@
+fn main() -> i32 {
+    var i: i32 = 0;
+    while i < 3 {
+        print_i32(i);
+        i += 1;
+    }
+    print_str("\n");
+    if i == 3 {
+        print_str("ok\n");
+    } else {
+        print_str("bad\n");
+    }
+    loop {
+        print_str("loop-once\n");
+        break;
+    }
+    return 0;
+}

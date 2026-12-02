@@ -1,0 +1,6 @@
+fn main() -> i32 {
+    let xs: [i32; 3] = [1, 2, 3];
+    let s: [i32] = xs[1..9];
+    print_i32(s[0]);
+    return 0;
+}

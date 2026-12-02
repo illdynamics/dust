@@ -1,0 +1,203 @@
+module ast_stored;
+
+// S19-T03c5a — Dust-written AST record arena (Buf-backed fixed-size nodes).
+//
+// The self-hosted Dust compiler does not use a pointer-linked AST. It stores
+// one fixed 32-byte little-endian record per node in a single `Buf` arena:
+//
+//     offset  0 : kind       (u8, AST node kind id)
+//     offset  1 : flags      (u8, pub bit / literal radix code)
+//     offset  2 : reserved   (u8, zero)
+//     offset  3 : reserved   (u8, zero)
+//     offset  4 : span_start (u32 LE, inclusive byte offset)
+//     offset  8 : span_end   (u32 LE, exclusive byte offset)
+//     offset 12 : payload    (u32 LE, literal value/op kind/token index)
+//     offset 16 : name_start (u32 LE, name span start, or NONE)
+//     offset 20 : name_end   (u32 LE, name span end, or NONE)
+//     offset 24 : child      (u32 LE, first-child record index, or NONE)
+//     offset 28 : count      (u32 LE, number of contiguous children)
+//
+// NONE is 0xFFFFFFFF. This file proves the arena round-trips exactly: it
+// encodes a hand-built minimal AST, dumps the encoded records, decodes them
+// into a second arena, and dumps that too. The two dumps must be byte-identical.
+// The node kinds are chosen to match the C seed's parse dump for the same
+// minimal program (`fn main() -> i32 { return 0; }`).
+//
+// Exit codes: 0 ok, 3 allocation failure (mirrors the stored-lexer contract).
+
+const NONE: u32 = 4294967295;
+
+// AST node kind ids. These are the Dust-record subset of the C seed's
+// item/statement/expression kinds; ids are stable for the self-hosted subset.
+fn kind_name(k: u32) -> str {
+    if k == 0 { return "file"; }
+    if k == 1 { return "module"; }
+    if k == 2 { return "fn"; }
+    if k == 3 { return "param"; }
+    if k == 4 { return "type"; }
+    if k == 5 { return "block"; }
+    if k == 6 { return "return"; }
+    if k == 7 { return "let"; }
+    if k == 8 { return "var"; }
+    if k == 9 { return "expr_stmt"; }
+    if k == 10 { return "int"; }
+    if k == 11 { return "float"; }
+    if k == 12 { return "string"; }
+    if k == 13 { return "char"; }
+    if k == 14 { return "bool"; }
+    if k == 15 { return "ident"; }
+    if k == 16 { return "unary"; }
+    if k == 17 { return "binary"; }
+    if k == 18 { return "assign"; }
+    if k == 19 { return "call"; }
+    if k == 20 { return "field"; }
+    if k == 21 { return "index"; }
+    if k == 22 { return "slice"; }
+    if k == 23 { return "cast"; }
+    if k == 24 { return "group"; }
+    if k == 25 { return "array"; }
+    if k == 26 { return "struct_lit"; }
+    if k == 27 { return "enum_ctor"; }
+    if k == 28 { return "try_expr"; }
+    if k == 29 { return "struct"; }
+    if k == 30 { return "enum"; }
+    if k == 31 { return "const"; }
+    if k == 32 { return "field_decl"; }
+    if k == 33 { return "variant"; }
+    if k == 34 { return "import"; }
+    return "unknown";
+}
+
+fn push_u8(b: own Buf, v: u32) -> Buf {
+    return buf_push(b, (v & 255) as u8);
+}
+
+fn push_u32(b: own Buf, v: u32) -> Buf {
+    var out: Buf = b;
+    out = push_u8(out, v & 255);
+    out = push_u8(out, (v >> 8) & 255);
+    out = push_u8(out, (v >> 16) & 255);
+    out = push_u8(out, (v >> 24) & 255);
+    return out;
+}
+
+fn read_u8(b: Buf, off: usize) -> u32 {
+    return buf_get(b, off) as u32;
+}
+
+fn read_u32(b: Buf, off: usize) -> u32 {
+    let b0: u32 = read_u8(b, off);
+    let b1: u32 = read_u8(b, off + 1);
+    let b2: u32 = read_u8(b, off + 2);
+    let b3: u32 = read_u8(b, off + 3);
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+}
+
+fn push_ast_record(b: own Buf, kind: u32, flags: u32, start: u32, end: u32,
+                   payload: u32, name_start: u32, name_end: u32,
+                   child: u32, count: u32) -> Buf {
+    var out: Buf = b;
+    out = push_u8(out, kind);
+    out = push_u8(out, flags);
+    out = push_u8(out, 0);
+    out = push_u8(out, 0);
+    out = push_u32(out, start);
+    out = push_u32(out, end);
+    out = push_u32(out, payload);
+    out = push_u32(out, name_start);
+    out = push_u32(out, name_end);
+    out = push_u32(out, child);
+    out = push_u32(out, count);
+    return out;
+}
+
+fn dump_ast(records: Buf, header: str) {
+    print_str(header);
+    print_str("\n");
+    let tlen: usize = buf_len(records);
+    var rec: usize = 0;
+    var idx: u32 = 0;
+    while rec + 32 <= tlen {
+        let kind: u32 = read_u8(records, rec);
+        let flags: u32 = read_u8(records, rec + 1);
+        let start: u32 = read_u32(records, rec + 4);
+        let end: u32 = read_u32(records, rec + 8);
+        let payload: u32 = read_u32(records, rec + 12);
+        let name_start: u32 = read_u32(records, rec + 16);
+        let name_end: u32 = read_u32(records, rec + 20);
+        let child: u32 = read_u32(records, rec + 24);
+        let count: u32 = read_u32(records, rec + 28);
+        print_u32(idx);
+        print_str(" ");
+        print_str(kind_name(kind));
+        print_str(" @");
+        print_u32(start);
+        print_str("..");
+        print_u32(end);
+        print_str(" flags=");
+        print_u32(flags);
+        print_str(" payload=");
+        print_u32(payload);
+        print_str(" name=");
+        print_u32(name_start);
+        print_str("..");
+        print_u32(name_end);
+        print_str(" child=");
+        print_u32(child);
+        print_str(" count=");
+        print_u32(count);
+        print_str("\n");
+        rec += 32;
+        idx += 1;
+    }
+    return;
+}
+
+fn rebuild(records: Buf) -> Buf {
+    var out: Buf = buf_new();
+    let tlen: usize = buf_len(records);
+    var rec: usize = 0;
+    while rec + 32 <= tlen {
+        let kind: u32 = read_u8(records, rec);
+        let flags: u32 = read_u8(records, rec + 1);
+        let start: u32 = read_u32(records, rec + 4);
+        let end: u32 = read_u32(records, rec + 8);
+        let payload: u32 = read_u32(records, rec + 12);
+        let name_start: u32 = read_u32(records, rec + 16);
+        let name_end: u32 = read_u32(records, rec + 20);
+        let child: u32 = read_u32(records, rec + 24);
+        let count: u32 = read_u32(records, rec + 28);
+        out = push_ast_record(out, kind, flags, start, end, payload,
+                              name_start, name_end, child, count);
+        rec += 32;
+    }
+    return out;
+}
+
+// Hand-built minimal program: `fn main() -> i32 { return 0; }`
+// The C seed's `parse` dump for the 35-byte source has node kinds/spans:
+//     file @0..35
+//       fn main pub=no @0..34
+//         return i32
+//         block @17..34
+//           return @23..32
+//             int 0 radix=10 @30..31
+// This arena captures the same node kinds/spans with child links and the
+// function name span (0..4 = "main"). The return type is not decoded here;
+// that belongs to the parser's richer use of `payload`.
+fn main() -> i32 {
+    var ast: Buf = buf_new();
+    ast = push_ast_record(ast, 0, 0, 0, 35, NONE, NONE, NONE, 1, 1);
+    ast = push_ast_record(ast, 2, 0, 0, 34, NONE, 0, 4, 2, 1);
+    ast = push_ast_record(ast, 5, 0, 17, 34, NONE, NONE, NONE, 3, 1);
+    ast = push_ast_record(ast, 6, 0, 23, 32, NONE, NONE, NONE, 4, 1);
+    ast = push_ast_record(ast, 10, 0, 30, 31, 0, NONE, NONE, NONE, 0);
+
+    dump_ast(ast, "encoded");
+    var rebuilt: Buf = rebuild(ast);
+    dump_ast(rebuilt, "decoded");
+
+    buf_free(ast);
+    buf_free(rebuilt);
+    return 0;
+}

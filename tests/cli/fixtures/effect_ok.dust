@@ -1,0 +1,4 @@
+effect IO;
+effect FS;
+
+fn main() -> i32 { return 0; }

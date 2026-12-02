@@ -1,0 +1,10 @@
+// Module fixture: exported helper and a private non-exported helper.
+module math;
+
+pub fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn hidden(x: i32) -> i32 {
+    return x;
+}

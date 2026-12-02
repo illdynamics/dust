@@ -1,0 +1,4 @@
+fn main() -> i32 {
+    let r: i32 = fs_write(0, "x", "y");
+    return r;
+}

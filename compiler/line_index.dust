@@ -1,0 +1,58 @@
+module line_index;
+
+// First Dust-written compiler utility (S19-T03b/T03c1).
+// Streams a source file and prints the byte offset of each line start,
+// followed by the total line count. Line termination matches the C seed's
+// source manager: LF, CRLF, and lone CR all end a line; a trailing partial
+// line without a terminator still counts. Streaming keeps this within the
+// current subset (no dynamic array required).
+
+fn emit_line_start(start: usize) {
+    print_u32(start as u32);
+    print_str("\n");
+    return;
+}
+
+fn main() -> i32 {
+    let fs: FsCap = cap_fs();
+    let args: ArgsCap = cap_args();
+    var path: str = "tests/bootstrap/line_index_input.txt";
+    if args_count(args) > 1 {
+        path = args_str(args, 1);
+    }
+    let b: Buf = fs_read(fs, path);
+    if buf_is_err(b) {
+        print_str("error: cannot read source\n");
+        return 2;
+    }
+    let n: usize = buf_len(b);
+    print_u32(n as u32);
+    print_str("\n");
+    var i: usize = 0;
+    var line_start: usize = 0;
+    var lines: u32 = 0;
+    while i < n {
+        let ch: u8 = buf_get(b, i);
+        if ch == 13 {
+            emit_line_start(line_start);
+            lines += 1;
+            if i + 1 < n && buf_get(b, i + 1) == 10 {
+                i += 1;
+            }
+            line_start = i + 1;
+        } else if ch == 10 {
+            emit_line_start(line_start);
+            lines += 1;
+            line_start = i + 1;
+        }
+        i += 1;
+    }
+    if line_start < n {
+        emit_line_start(line_start);
+        lines += 1;
+    }
+    print_u32(lines);
+    print_str("\n");
+    buf_free(b);
+    return 0;
+}

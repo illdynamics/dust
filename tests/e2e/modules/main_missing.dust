@@ -1,0 +1,6 @@
+module main;
+import nope;
+
+fn main() -> i32 {
+    return 0;
+}

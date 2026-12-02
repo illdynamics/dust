@@ -1,0 +1,21 @@
+struct Point { x: i32, y: i32 }
+struct Flag { on: bool, count: i32 }
+
+fn sum(p: Point) -> i32 { return p.x + p.y; }
+
+fn main() -> i32 {
+    let a: Point = Point { y: 22, x: 20 };
+    var b: Point = Point { x: 1, y: 2 };
+    b.x = 40;
+    var f: Flag = Flag { count: 7, on: true };
+    f.count = f.count - 2;
+    print_i32(sum(a));
+    print_str("\n");
+    print_i32(b.x);
+    print_str("\n");
+    print_i32(f.count);
+    print_str("\n");
+    print_bool(f.on);
+    print_str("\n");
+    return 0;
+}

@@ -1,0 +1,56 @@
+enum Shape { Point, Circle(u32), Rect(u32, u32) }
+enum Msg { Empty, Text(str), Pair(str, i32) }
+
+fn area(s: Shape) -> u32 {
+    match s {
+        Shape::Point => { return 0; }
+        Shape::Circle(r) => { return r * r * 3; }
+        Shape::Rect(w, h) => { return w * h; }
+    }
+    return 0;
+}
+
+fn classify(s: Shape) -> u32 {
+    match s {
+        Shape::Point => { return 7; }
+        Shape::Circle(r) => { return r; }
+        Shape::Rect(w, h) => {
+            match Shape::Circle(w) {
+                Shape::Point => { return 99; }
+                Shape::Circle(r) => { return r + h; }
+                Shape::Rect(a, b) => { return a + b; }
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+fn show(m: Msg) -> i32 {
+    match m {
+        Msg::Empty => { return 0; }
+        Msg::Text(s) => { print_str(s); return 1; }
+        Msg::Pair(s, n) => { print_str(s); print_i32(n); return 2; }
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    print_i32(area(Shape::Point) as i32);
+    print_str("\n");
+    print_i32(area(Shape::Circle(3)) as i32);
+    print_str("\n");
+    print_i32(area(Shape::Rect(3, 4)) as i32);
+    print_str("\n");
+    print_i32(classify(Shape::Rect(5, 6)) as i32);
+    print_str("\n");
+    print_i32(classify(Shape::Circle(9)) as i32);
+    print_str("\n");
+    print_i32(classify(Shape::Point) as i32);
+    print_str("\n");
+    print_i32(show(Msg::Text("hello")));
+    print_str("\n");
+    print_i32(show(Msg::Pair("n=", 5)));
+    print_str("\n");
+    return 0;
+}

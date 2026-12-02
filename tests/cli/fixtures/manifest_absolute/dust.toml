@@ -1,0 +1,5 @@
+[package]
+name = "absolute"
+version = "1.0.0"
+[targets]
+main = "/etc/passwd"

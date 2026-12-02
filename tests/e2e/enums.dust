@@ -1,0 +1,39 @@
+enum Color { Red, Green, Blue }
+
+fn code(c: Color) -> i32 {
+    match c {
+        Color::Red => { return 1; }
+        Color::Green => { return 2; }
+        Color::Blue => { return 3; }
+    }
+    return 0;
+}
+
+fn nested(e: Color) -> i32 {
+    match e {
+        Color::Red => {
+            match e {
+                Color::Red => { return 11; }
+                Color::Green => { return 12; }
+                Color::Blue => { return 13; }
+            }
+        }
+        Color::Green => { return 21; }
+        Color::Blue => { return 31; }
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    let a: Color = Color::Red;
+    let b: Color = Color::Blue;
+    print_i32(code(a));
+    print_str("\n");
+    print_i32(code(b));
+    print_str("\n");
+    print_i32(code(Color::Green));
+    print_str("\n");
+    print_i32(nested(Color::Red));
+    print_str("\n");
+    return 0;
+}

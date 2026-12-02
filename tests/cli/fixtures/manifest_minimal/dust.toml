@@ -1,0 +1,6 @@
+[package]
+name = "mini"
+version = "0.0.1"
+
+[targets]
+main = "src/main.dust"

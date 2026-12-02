@@ -1,0 +1,8 @@
+module main;
+import a;
+
+fn main() -> i32 {
+    print_i32(a.twice(5));
+    print_str("\n");
+    return 0;
+}

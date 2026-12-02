@@ -1,0 +1,13 @@
+module seed_math;
+
+const SCALE: i32 = 3;
+
+fn mix(a: i32, b: i32) -> i32 {
+    return a * SCALE + b;
+}
+
+fn main() -> i32 {
+    print_i32(mix(10, 4));
+    print_str("\n");
+    return 0;
+}

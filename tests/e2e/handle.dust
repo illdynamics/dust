@@ -1,0 +1,9 @@
+fn main() -> i32 {
+    var h: Handle = handle_new();
+    print_i32(handle_use(h));
+    print_str("\n");
+    handle_dispose(h);
+    var g: Handle = handle_new();
+    forget(g);
+    return 0;
+}

@@ -1,0 +1,30 @@
+fn sum_slice(s: [i32]) -> i32 {
+    var i: i32 = 0;
+    var total: i32 = 0;
+    while i < 3 {
+        total += s[i];
+        i += 1;
+    }
+    return total;
+}
+
+fn main() -> i32 {
+    let xs: [i32; 5] = [10, 20, 30, 40, 50];
+    let mid: [i32] = xs[1..4];
+    print_i32(mid[0]);
+    print_str("\n");
+    print_i32(mid[2]);
+    print_str("\n");
+    print_i32(sum_slice(mid));
+    print_str("\n");
+    let pre: [i32] = xs[..2];
+    print_i32(pre[0] + pre[1]);
+    print_str("\n");
+    let sub: [i32] = mid[1..];
+    print_i32(sub[0] + sub[1]);
+    print_str("\n");
+    let all: [i32] = xs[..];
+    print_i32(all[4]);
+    print_str("\n");
+    return 0;
+}

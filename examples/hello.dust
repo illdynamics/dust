@@ -1,0 +1,28 @@
+module hello;
+
+const LIMIT: u32 = 42;
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+pub fn add(a: i32, b: i32) -> i32 {
+    return a + b * 2;
+}
+
+pub fn main() -> i32 {
+    print_str("hello from Dust\n");
+    let x: i32 = 40;
+    var y: i32 = add(x, 2);
+    y += 1;
+    print_i32(y);
+    print_str("\n");
+    return 0;
+}

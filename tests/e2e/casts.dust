@@ -1,0 +1,15 @@
+fn main() -> i32 {
+    print_i32((200 as u8) as i32);
+    print_str("\n");
+    print_i32(((-1) as i8) as i32);
+    print_str("\n");
+    print_i32((255 as u8) as i32);
+    print_str("\n");
+    print_i32((65535 as u16) as i32);
+    print_str("\n");
+    print_i32((300 as i16) as i32);
+    print_str("\n");
+    print_i32((1000 as i16) as i32);
+    print_str("\n");
+    return 0;
+}

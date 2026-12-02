@@ -1,0 +1,23 @@
+enum Res {
+    Err(i32),
+    Ok(i32),
+}
+
+fn pass(v: i32) -> Res {
+    return Res::Ok(v);
+}
+
+fn step(v: Res) -> Res {
+    let x: i32 = v?;
+    return Res::Ok(x + 1);
+}
+
+fn main() -> i32 {
+    let a: Res = pass(10);
+    let b: Res = step(a);
+    match b {
+        Res::Err(e) => { return 200 + e; }
+        Res::Ok(x) => { print_i32(x); print_str("\n"); return 0; }
+    }
+    return 1;
+}

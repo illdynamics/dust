@@ -1,0 +1,5 @@
+[package]
+name = "bad\qescape"
+version = "1.0.0"
+[targets]
+main = "src/main.dust"

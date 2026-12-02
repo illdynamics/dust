@@ -1,0 +1,18 @@
+module drop_order;
+
+fn make(b: own Buf, v: u8) -> Buf {
+    b = buf_push(b, v);
+    return b;
+}
+
+fn main() -> i32 {
+    var b: Buf = buf_new();
+    b = make(b, 66);
+    var c: Buf = buf_new();
+    c = make(c, 67);
+    print_u32(buf_get(b, 0) as u32);
+    print_str("\n");
+    print_u32(buf_get(c, 0) as u32);
+    print_str("\n");
+    return 0;
+}

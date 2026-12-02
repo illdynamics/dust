@@ -23,3 +23,6 @@ temp/
 .qq/**
 ._*
 .env
+
+# Generated build outputs
+/build/

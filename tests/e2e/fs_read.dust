@@ -1,0 +1,21 @@
+module fs_read_test;
+
+fn main() -> i32 {
+    let fs: FsCap = cap_fs();
+    let w: i32 = fs_write(fs, "build/tests/e2e/fs_read_file.txt", "alpha\nbeta\n");
+    print_i32(w);
+    print_str("\n");
+    let b: Buf = fs_read(fs, "build/tests/e2e/fs_read_file.txt");
+    print_bool(buf_is_err(b));
+    print_str("\n");
+    print_u32(buf_len(b) as u32);
+    print_str("\n");
+    print_str(buf_as_str(b));
+    print_str("|\n");
+    buf_free(b);
+    let missing: Buf = fs_read(fs, "build/tests/e2e/fs_read_missing_xyz.txt");
+    print_bool(buf_is_err(missing));
+    print_str("\n");
+    buf_free(missing);
+    return 0;
+}

@@ -1,0 +1,10 @@
+# S14-T02 valid manifest fixture.
+[package]
+name = "demo_app"
+version = "0.1.0-alpha"
+edition = "2026"
+profile = "alloc"
+
+[targets]
+main = "src/main.dust"
+tests = ["tests/a.dust", "tests/b.dust"]
